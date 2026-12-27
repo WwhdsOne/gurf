@@ -392,8 +392,14 @@ fn analyze<'a>(
             unchecked.then_some(&settings["gosec"]),
         );
     }
-    if enabled("musttag") {
-        crate::musttag::check_package(&files, &mut findings, &settings["musttag"]);
+    let marshal = enabled("gosec") && crate::gosec::enabled(&settings["gosec"], "G117");
+    if enabled("musttag") || marshal {
+        crate::musttag::check_package(
+            &files,
+            &mut findings,
+            enabled("musttag").then_some(&settings["musttag"]),
+            marshal.then_some(&settings["gosec"]),
+        );
     }
     if enabled("bodyclose") {
         crate::bodyclose::check_package(&files, &mut findings, &settings["bodyclose"]);
@@ -404,8 +410,14 @@ fn analyze<'a>(
     if enabled("unparam") {
         crate::unparam::check_package(&files, &mut findings, &settings["unparam"]);
     }
-    if enabled("unconvert") {
-        crate::unconvert::check_package(&files, &mut findings, &settings["unconvert"]);
+    let conversions = enabled("gosec") && crate::gosec::enabled(&settings["gosec"], "G115");
+    if enabled("unconvert") || conversions {
+        crate::unconvert::check_package(
+            &files,
+            &mut findings,
+            enabled("unconvert").then_some(&settings["unconvert"]),
+            conversions.then_some(&settings["gosec"]),
+        );
     }
     if enabled("misspell") {
         crate::misspell::check_package(&files, &mut findings, &settings["misspell"]);

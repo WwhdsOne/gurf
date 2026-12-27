@@ -1,0 +1,22 @@
+version: "2"
+linters:
+  default: none
+  enable: [exhaustive]
+  settings:
+    exhaustive:
+      check: [switch, map]
+severity:
+  default: warning
+  rules:
+    - linters: [exhaustive]
+      text: 'missing keys in map'
+      severity: error
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  uniq-by-line: false
+output:
+  formats:
+    json:
+      path: stdout
+  show-stats: false

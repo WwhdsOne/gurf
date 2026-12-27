@@ -1,7 +1,10 @@
 //! Evaluate a package's constant declarations after all its files have
 //! been indexed. Lookup order must not change the order of diagnostics.
+mod numbers;
 use super::{Enums, directives, generic, ident};
 use crate::File;
+use num_bigint::BigInt;
+use num_rational::BigRational;
 use std::collections::HashMap;
 
 #[derive(Clone, Copy)]
@@ -114,7 +117,7 @@ impl<'a> Declarations<'a> {
             defs: &self,
             db,
             memo: vec![None; self.list.len()],
-            text_budget: 4 * 1024 * 1024,
+            byte_budget: 4 * 1024 * 1024,
         };
         for id in 0..self.list.len() {
             eval.resolve(id, 0);
@@ -126,6 +129,7 @@ impl<'a> Declarations<'a> {
                     v.ty,
                     match v.value {
                         Scalar::Int(n) => n.to_string(),
+                        Scalar::Real(n) => n.to_string(),
                         Scalar::Text(text) => format!("{text:?}"),
                     },
                 )
@@ -156,7 +160,8 @@ impl<'a> Declarations<'a> {
 
 #[derive(Clone)]
 enum Scalar {
-    Int(i128),
+    Int(BigInt),
+    Real(BigRational),
     Text(Vec<u8>),
 }
 
@@ -172,47 +177,6 @@ impl Constant {
             value,
         }
     }
-    fn binary(mut self, op: &str, rhs: Self) -> Option<Self> {
-        if self.ty.is_empty() && !matches!(op, "<<" | ">>") {
-            self.ty = rhs.ty;
-        }
-        self.value = match (self.value, rhs.value) {
-            (Scalar::Int(x), Scalar::Int(y)) => Scalar::Int(match op {
-                "+" => x.checked_add(y)?,
-                "-" => x.checked_sub(y)?,
-                "*" => x.checked_mul(y)?,
-                "/" => x.checked_div(y)?,
-                "%" => x.checked_rem(y)?,
-                "<<" => {
-                    let n = y.try_into().ok()?;
-                    x.checked_shl(n).filter(|v| (*v >> n) == x)?
-                }
-                ">>" => x.checked_shr(y.try_into().ok()?)?,
-                "|" => x | y,
-                "&" => x & y,
-                "^" => x ^ y,
-                "&^" => x & !y,
-                _ => return None,
-            }),
-            (Scalar::Text(mut x), Scalar::Text(y)) if op == "+" && x.len() + y.len() <= 65536 => {
-                x.extend(y);
-                Scalar::Text(x)
-            }
-            _ => return None,
-        };
-        Some(self)
-    }
-}
-
-fn integer(raw: &str) -> Option<i128> {
-    let (base, digits) = match raw.as_bytes() {
-        [b'0', b'x' | b'X', ..] => (16, &raw[2..]),
-        [b'0', b'o' | b'O', ..] => (8, &raw[2..]),
-        [b'0', b'b' | b'B', ..] => (2, &raw[2..]),
-        [b'0', ..] => (8, raw),
-        _ => (10, raw),
-    };
-    i128::from_str_radix(&digits.replace('_', ""), base).ok()
 }
 
 // Go string literals can contain bytes that do not form UTF-8. Hexadecimal
@@ -254,7 +218,7 @@ struct Evaluator<'a, 's> {
     db: &'s Enums,
     // None = unseen. Some(None) = visiting or not evaluable.
     memo: Vec<Option<Option<Constant>>>,
-    text_budget: usize,
+    byte_budget: usize,
 }
 impl Evaluator<'_, '_> {
     fn resolve(&mut self, id: usize, depth: usize) -> Option<Constant> {
@@ -273,10 +237,16 @@ impl Evaluator<'_, '_> {
         }
         if !def.declared.is_empty() {
             value.ty = self.db.canonical(def.declared).into();
+            if let Some(base) = self.base(&value.ty) {
+                value.value = value.value.converted(base)?;
+            }
         }
-        if let Scalar::Text(s) = &value.value {
-            self.text_budget = self.text_budget.checked_sub(s.len())?;
-        }
+        let bytes = match &value.value {
+            Scalar::Text(s) => s.len(),
+            Scalar::Int(n) => n.bits().div_ceil(8) as usize,
+            Scalar::Real(q) => (q.numer().bits() + q.denom().bits()).div_ceil(8) as usize,
+        };
+        self.byte_budget = self.byte_budget.checked_sub(bytes)?;
         self.memo[id] = Some(Some(value.clone()));
         Some(value)
     }
@@ -311,35 +281,15 @@ impl Evaluator<'_, '_> {
         let mut value = match token {
             "+" | "-" | "^" => {
                 let mut inner = self.expression(def, i, 3, depth + 1)?;
-                let Scalar::Int(n) = inner.value else {
-                    return None;
-                };
-                inner.value = Scalar::Int(match token {
-                    "+" => n,
-                    "-" => n.checked_neg()?,
-                    _ => {
-                        let width = match self.base(&inner.ty) {
-                            Some("uint8") => 8,
-                            Some("uint16") => 16,
-                            Some("uint32") => 32,
-                            Some("uint64" | "uint" | "uintptr") => 64,
-                            _ => 0,
-                        };
-                        if width == 0 {
-                            !n
-                        } else {
-                            (!n) & ((1i128 << width) - 1)
-                        }
-                    }
-                });
+                inner.value = inner.value.unary(token, self.base(&inner.ty))?;
                 inner
             }
-            "iota" => Constant::untyped(Scalar::Int(def.ordinal as i128)),
+            "iota" => Constant::untyped(Scalar::Int(def.ordinal.into())),
             "(" => self.group(def, i, depth)?,
-            _ if token.starts_with(|c: char| c.is_ascii_digit()) => {
+            _ if token.starts_with(|c: char| c.is_ascii_digit()) || token == "." => {
                 let (raw, last) = crate::goconst::number(f, at);
                 *i = last + 1;
-                Constant::untyped(Scalar::Int(integer(raw)?))
+                Constant::untyped(Scalar::number(raw)?)
             }
             _ if token.starts_with(['"', '`', '\'']) => {
                 let body = token.get(1..token.len().checked_sub(1)?)?;
@@ -357,7 +307,7 @@ impl Evaluator<'_, '_> {
                     if chars.next().is_some() {
                         return None;
                     }
-                    Constant::untyped(Scalar::Int(i128::from(c as u32)))
+                    Constant::untyped(Scalar::Int(BigInt::from(c as u32)))
                 } else if token.starts_with('`') {
                     Constant::untyped(Scalar::Text(body.replace('\r', "").into_bytes()))
                 } else {
@@ -380,20 +330,14 @@ impl Evaluator<'_, '_> {
                     let Scalar::Text(s) = arg.value else {
                         return None;
                     };
-                    Constant::untyped(Scalar::Int(s.len() as i128))
+                    Constant::untyped(Scalar::Int(s.len().into()))
                 } else {
                     let ty = self.db.canonical(token);
                     if !self.db.types.contains(ty) && generic::basic(ty).is_none() {
                         return None;
                     }
-                    if self.base(ty) == Some("string")
-                        && let Scalar::Int(n) = arg.value
-                    {
-                        let ch = u32::try_from(n)
-                            .ok()
-                            .and_then(char::from_u32)
-                            .unwrap_or(char::REPLACEMENT_CHARACTER);
-                        arg.value = Scalar::Text(ch.to_string().into_bytes());
+                    if let Some(base) = self.base(ty) {
+                        arg.value = arg.value.converted(base)?;
                     }
                     arg.ty = ty.into();
                     arg
@@ -412,8 +356,25 @@ impl Evaluator<'_, '_> {
                 break;
             }
             *i += 1;
-            let rhs = self.expression(def, i, precedence + 1, depth + 1)?;
-            value = value.binary(op, rhs)?;
+            let mut rhs = self.expression(def, i, precedence + 1, depth + 1)?;
+            // Untyped operands take the other operand's type, except for
+            // shifts. A typed floating result rounds at every operation.
+            if !matches!(op, "<<" | ">>") {
+                if value.ty.is_empty() && !rhs.ty.is_empty() {
+                    if let Some(base) = self.base(&rhs.ty) {
+                        value.value = value.value.converted(base)?;
+                    }
+                    value.ty = rhs.ty;
+                } else if rhs.ty.is_empty()
+                    && let Some(base) = self.base(&value.ty)
+                {
+                    rhs.value = rhs.value.converted(base)?;
+                }
+            }
+            value.value = value.value.binary(op, rhs.value)?;
+            if let Some(base @ ("float32" | "float64")) = self.base(&value.ty) {
+                value.value = value.value.converted(base)?;
+            }
         }
         Some(value)
     }

@@ -43,6 +43,45 @@ pub(crate) fn ident(name: &str) -> bool {
     name.starts_with(|c: char| c.is_alphabetic() || c == '_')
 }
 
+// Go's default type applies to an untyped literal in a variable binding
+// or during inference, but not to a literal in a conversion expression.
+pub(crate) fn default_literal(f: &File<'_>, mut start: usize, end: usize) -> Option<&'static str> {
+    if start + 1 == end {
+        match f.text(start) {
+            "true" | "false" => return Some("bool"),
+            s if s.starts_with(['"', '`']) => return Some("string"),
+            s if s.starts_with('\'') => return Some("rune"),
+            _ => {}
+        }
+    }
+    start += usize::from(matches!(f.text(start), "+" | "-"));
+    if start >= end
+        || !f
+            .text(start)
+            .starts_with(|c: char| c.is_ascii_digit() || c == '.')
+    {
+        return None;
+    }
+    let (raw, last) = crate::goconst::number(f, start);
+    if last + 2 == end
+        && f.text(last + 1) == "i"
+        && f.tokens[last + 1].start == f.tokens[start].start + raw.len()
+    {
+        return Some("complex128");
+    }
+    if last + 1 != end || raw == "." {
+        return None;
+    }
+    let hex = raw.starts_with("0x") || raw.starts_with("0X");
+    Some(
+        if raw.contains(['.', 'p', 'P']) || (!hex && raw.contains(['e', 'E'])) {
+            "float64"
+        } else {
+            "int"
+        },
+    )
+}
+
 // Split complete argument lists or Go declarations without walking subexpressions.
 pub(crate) fn spans(f: &File<'_>, open: usize, fields: bool) -> Vec<(usize, usize)> {
     let end = f.pair(open).unwrap_or(open);
@@ -122,7 +161,7 @@ pub(crate) struct Func {
     pub results: Vec<String>,
 }
 
-const MAX_TYPE_BYTES: usize = 16_384;
+pub(super) const MAX_TYPE_BYTES: usize = 16_384;
 
 // Keep both lists bracketed so a callback returning a tuple occupies one
 // type argument, even inside a slice, a map or a higher-order callback.
@@ -184,20 +223,84 @@ impl<'a> Source<'a> {
         if depth >= 16 {
             return String::new();
         }
-        let args: Vec<_> = spans(self.f, open, false)
-            .into_iter()
-            .map(|(a, b)| {
-                let (ty, end) = self.type_at(a, depth + 1);
-                if end == b { ty } else { String::new() }
-            })
-            .collect();
-        format!("[{}]", args.join(","))
+        let mut args = String::from("[");
+        for (n, (a, b)) in spans(self.f, open, false).into_iter().enumerate() {
+            let (ty, end) = self.type_at(a, depth + 1);
+            if args.len() + ty.len() + 2 > MAX_TYPE_BYTES {
+                return String::new();
+            }
+            if n != 0 {
+                args.push(',');
+            }
+            if end == b {
+                args.push_str(&ty);
+            }
+        }
+        args.push(']');
+        args
     }
 
     fn type_at(&self, mut i: usize, depth: usize) -> (String, usize) {
         if depth >= 16 {
             return (String::new(), i);
         }
+        // Generic arguments and map elements are linear token sequences.
+        // Only callbacks recurse into declarations with grouped parameters.
+        enum Frame {
+            Arguments(usize),
+            MapKey(usize),
+            MapValue,
+        }
+        let mut pending = Vec::new();
+        let mut ty = String::new();
+        loop {
+            let (atom, next) = self.type_atom(i, depth);
+            if atom.is_empty() || ty.len() + atom.len() + pending.len() > MAX_TYPE_BYTES {
+                return (String::new(), next);
+            }
+            ty.push_str(&atom);
+            i = next;
+            if self.f.text(i) == "[" {
+                let close = self.f.pair(i).unwrap();
+                let map = atom.trim_start_matches(['*', '[', ']']) == "map";
+                pending.push(if map {
+                    Frame::MapKey(close)
+                } else {
+                    Frame::Arguments(close)
+                });
+                ty.push('[');
+                i += 1;
+                continue;
+            }
+            loop {
+                match pending.pop() {
+                    None => return (ty, i),
+                    Some(Frame::MapValue) => ty.push(']'),
+                    Some(Frame::MapKey(close)) if i == close => {
+                        ty.push(',');
+                        pending.push(Frame::MapValue);
+                        i += 1;
+                        break;
+                    }
+                    Some(Frame::Arguments(close))
+                        if i == close || i + 1 == close && self.f.text(i) == "," =>
+                    {
+                        ty.push(']');
+                        i = close + 1;
+                    }
+                    Some(Frame::Arguments(close)) if i < close && self.f.text(i) == "," => {
+                        ty.push(',');
+                        pending.push(Frame::Arguments(close));
+                        i += 1;
+                        break;
+                    }
+                    _ => return (String::new(), i),
+                }
+            }
+        }
+    }
+
+    fn type_atom(&self, mut i: usize, depth: usize) -> (String, usize) {
         let f = self.f;
         let mut ty = String::new();
         loop {
@@ -211,9 +314,8 @@ impl<'a> Source<'a> {
                     i += 1;
                 }
                 "map" if f.text(i + 1) == "[" => {
-                    let key = self.type_at(i + 2, depth + 1).0;
-                    let (value, end) = self.type_at(f.pair(i + 1).unwrap() + 1, depth + 1);
-                    return (format!("{ty}map[{key},{value}]"), end);
+                    ty.push_str("map");
+                    return (ty, i + 1);
                 }
                 "[" => {
                     ty.push_str("[]");
@@ -280,12 +382,7 @@ impl<'a> Source<'a> {
             ty.push('.');
         }
         ty.push_str(f.text(i));
-        i += 1;
-        if f.text(i) == "[" {
-            ty.push_str(&self.type_args(i, depth));
-            i = f.pair(i).unwrap() + 1;
-        }
-        (ty, i)
+        (ty, i + 1)
     }
 
     // A single identifier is an unnamed parameter unless it belongs to a
@@ -357,7 +454,11 @@ impl<'a> Source<'a> {
         let mut receiver = None;
         if f.text(open) == "(" {
             let end = f.pair(open)?;
-            if ident(f.text(end + 1)) && f.text(end + 2) == "(" && !newline(f, end + 1) {
+            if ident(f.text(end + 1))
+                && f.text(end + 1) != "func"
+                && f.text(end + 2) == "("
+                && !newline(f, end + 1)
+            {
                 receiver = Some(open);
                 open = end + 1;
             }
@@ -388,28 +489,10 @@ impl<'a> Source<'a> {
 
     fn operand(&self, i: usize, end: usize, scopes: &[Scope], depth: usize) -> Expr {
         let f = self.f;
-        if i + 1 == end {
-            let ty = match f.text(i) {
-                "true" | "false" => "bool",
-                s if s.starts_with(['"', '`']) => "string",
-                s if s.starts_with('\'') => "rune",
-                s if s.starts_with(|c: char| c.is_ascii_digit()) => {
-                    if s.ends_with('i') {
-                        "complex128"
-                    } else if s.contains(['.', 'p', 'P'])
-                        || (!s.starts_with("0x") && !s.starts_with("0X") && s.contains(['e', 'E']))
-                    {
-                        "float64"
-                    } else {
-                        "int"
-                    }
-                }
-                _ => "",
-            };
-            if !ty.is_empty() {
-                return Expr::ty(ty.to_owned());
-            }
-        } else if f.text(i + 1) == "("
+        if let Some(ty) = default_literal(f, i, end) {
+            return Expr::ty(ty.to_owned());
+        }
+        if f.text(i + 1) == "("
             && f.pair(i + 1) == Some(end - 1)
             && !scopes.iter().any(|s| s.contains_key(f.text(i)))
             && self.ty(i).0 == f.text(i)
@@ -438,7 +521,17 @@ impl<'a> Source<'a> {
             return Expr::ty(ty);
         }
         let (ty, next) = self.ty(i);
-        let mut expr = if f.text(next) == "{" && next < end {
+        let mut expr = if first == "(" {
+            let close = f.pair(i).unwrap();
+            if depth >= 16 || close >= end {
+                return Expr::default();
+            }
+            // Preserve following selectors and calls, e.g. (q.Stop)() or
+            // (factory())(). The grouped subexpression is evaluated first.
+            let grouped = self.expression(i + 1, close, scopes, depth + 1);
+            i = close + 1;
+            grouped
+        } else if f.text(next) == "{" && next < end {
             i = f.pair(next).unwrap() + 1;
             Expr::ty(ty)
         } else if matches!(first, "[" | "map" | "func") {
@@ -455,7 +548,7 @@ impl<'a> Source<'a> {
             return Expr::default();
         };
         while i < end {
-            if expr.steps.len() >= 40 {
+            if expr.steps.len() >= super::MAX_STEPS {
                 return Expr::default();
             }
             if f.text(i) == "[" {

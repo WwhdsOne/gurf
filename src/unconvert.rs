@@ -4,7 +4,7 @@ use crate::{
     File, Finding,
     errcheck::{
         symbols::Project,
-        syntax::{Expr, Scope, Source, Step, end_of, ident, specs},
+        syntax::{Expr, Scope, Source, Step, default_literal, end_of, ident, specs},
     },
 };
 use serde_json::Value;
@@ -23,7 +23,12 @@ pub fn warnings(settings: &Value) -> Vec<String> {
         .collect()
 }
 
-pub fn check_package(files: &[(&Path, File<'_>)], out: &mut [Vec<Finding>], settings: &Value) {
+pub fn check_package(
+    files: &[(&Path, File<'_>)],
+    out: &mut [Vec<Finding>],
+    settings: Option<&Value>,
+    gosec: Option<&Value>,
+) {
     let mut groups = HashMap::<_, Vec<usize>>::new();
     for (n, (path, f)) in files.iter().enumerate() {
         if path.extension().is_some_and(|e| e == "go") && f.text(0) == "package" {
@@ -52,7 +57,7 @@ pub fn check_package(files: &[(&Path, File<'_>)], out: &mut [Vec<Finding>], sett
                 types: &types,
                 scopes: vec![types.values.clone()],
             };
-            a.scan(&mut out[n], settings);
+            a.scan(&mut out[n], settings, gosec);
         }
     }
 }
@@ -321,17 +326,8 @@ impl Analyzer<'_, '_, '_> {
         {
             return Expr::ty("time.Duration".into());
         }
-        if i + 1 == end && default_literals {
-            let ty = match head {
-                "true" | "false" => "bool",
-                x if x.starts_with(['"', '`']) => "string",
-                x if x.starts_with('\'') => "int32",
-                x if x.starts_with(|c: char| c.is_ascii_digit()) => "int",
-                _ => "",
-            };
-            if !ty.is_empty() {
-                return Expr::ty(ty.into());
-            }
+        if default_literals && let Some(ty) = default_literal(f, i, end) {
+            return Expr::ty(ty.into());
         }
         s.expr(i, end, &self.scopes)
     }
@@ -496,7 +492,7 @@ impl Analyzer<'_, '_, '_> {
         }
     }
 
-    fn scan(&mut self, out: &mut Vec<Finding>, settings: &Value) {
+    fn scan(&mut self, out: &mut Vec<Finding>, settings: Option<&Value>, gosec: Option<&Value>) {
         let f = self.s.f;
         let mut bodies = HashMap::new();
         let mut returns = Vec::new();
@@ -560,7 +556,7 @@ impl Analyzer<'_, '_, '_> {
                         let underlying = self.s.ty(j + 1 + usize::from(alias)).0;
                         let identity = if alias {
                             underlying
-                        } else if settings["fast-math"] != true
+                        } else if !settings.is_some_and(|s| s["fast-math"] == true)
                             && floating(&self.types.normalize(underlying, true))
                         {
                             String::new()
@@ -611,15 +607,27 @@ impl Analyzer<'_, '_, '_> {
                         continue;
                     }
                     let close = f.pair(i).unwrap();
-                    if settings["fast-math"] != true
-                        && floating(&self.types.normalize(target.clone(), true))
-                    {
+                    let underlying = self.types.normalize(target.clone(), true);
+                    if floating(&underlying) && !settings.is_some_and(|s| s["fast-math"] == true) {
                         continue;
                     }
                     let end = close - usize::from(f.text(close - 1) == ",");
-                    if self.infer(i + 1, end, 0) != target {
+                    let source = self.infer(i + 1, end, 0);
+                    if source != target {
+                        if let Some(opts) = gosec
+                            && let Some(issue) = crate::gosec::conversion(
+                                f,
+                                i,
+                                &self.types.normalize(source, true),
+                                &underlying,
+                                opts,
+                            )
+                        {
+                            out.push(issue);
+                        }
                         continue;
                     }
+                    let Some(settings) = settings else { continue };
                     if settings["safe"] == true
                         && !self.safe(
                             start,
@@ -650,11 +658,64 @@ mod tests {
     fn scan(src: &str, settings: Value) -> Vec<Finding> {
         let files = [(Path::new("demo.go"), File::parse(src).unwrap())];
         let mut out = [vec![]];
-        check_package(&files, &mut out, &settings);
+        check_package(&files, &mut out, Some(&settings), None);
         out.into_iter().next().unwrap()
     }
     fn lines(src: &str, settings: Value) -> Vec<usize> {
         scan(src, settings).into_iter().map(|d| d.line).collect()
+    }
+
+    #[test]
+    fn numeric_literals_use_their_full_spelling_and_default_only_in_bindings() {
+        let src = r#"package p
+func id[T any](v T) T { return v }
+func f() {
+ a, b := 0xFe, 0b1010
+ var c = -0o10
+ f, g, h := 1e3, .25, 0x1.fp+4
+ z := 4i
+ _ = int(a)
+ _ = int(b)
+ _ = int(c)
+ _ = int(id(0xFE))
+ _ = int(0x2a)
+ _ = int(f)
+ _ = float64(f)
+ _ = float64(g)
+ _ = float64(h)
+ _ = complex128(z)
+}"#;
+        assert_eq!(lines(src, Value::Null), [8, 9, 10, 11]);
+        assert_eq!(
+            lines(src, json!({"fast-math":true})),
+            [8, 9, 10, 11, 14, 15, 16, 17]
+        );
+    }
+
+    #[test]
+    fn bounded_initializer_uses_matching_rhs_and_preserves_tuple_calls() {
+        let src = r#"package p
+import "strconv"
+func f(input int64, s string) {
+ a,b := int64(1),input
+ c,d := input,int64(2)
+ var e,f int64 = 3,input
+ parsed,_ := strconv.ParseInt(s,10,8)
+ _ = int8(a)
+ _ = int8(b)
+ _ = int8(c)
+ _ = int8(d)
+ _ = int8(e)
+ _ = int8(f)
+ _ = int8(parsed)
+}"#;
+        let files = [(Path::new("values.go"), File::parse(src).unwrap())];
+        let mut out = [vec![]];
+        check_package(&files, &mut out, None, Some(&Value::Null));
+        assert_eq!(
+            out[0].iter().map(|d| d.line).collect::<Vec<_>>(),
+            [9, 10, 13]
+        );
     }
 
     #[test]
@@ -773,7 +834,7 @@ func f(x int64, callback func([]byte) ([]byte,error)) {
         ]
         .map(|(name, src)| (Path::new(name), File::parse(src).unwrap()));
         let mut out = files.each_ref().map(|_| vec![]);
-        check_package(&files, &mut out, &Value::Null);
+        check_package(&files, &mut out, Some(&Value::Null), None);
         assert_eq!(out.each_ref().map(Vec::len), [0, 1, 0]);
     }
 }

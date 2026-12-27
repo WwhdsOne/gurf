@@ -497,6 +497,13 @@ fn main() -> io::Result<()> {
     fixture("transitive", 3)?;
     fixture("flowpolicy", 24)?;
     fixture_in("flowpolicy", 11, "off", "filter.yml")?;
+    fixture("deeptypes", 10)?;
+    fixture("bigconst", 4)?;
+    fixture("indirect", 23)?;
+    fixture("valuepolicy", 35)?;
+    fixture_in("valuepolicy", 12, "off", "filter.yml")?;
+    fixture("marshalpolicy", 7)?;
+    fixture_in("marshalpolicy", 4, "off", "custom.yml")?;
     for (path, checks) in selected {
         compare_modules(path, checks, diff)?;
     }

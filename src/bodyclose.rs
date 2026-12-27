@@ -2,7 +2,7 @@
 use crate::{
     File, Finding,
     errcheck::{
-        start_of,
+        bind_var, call_start,
         symbols::Project,
         syntax::{Expr, Scope, Source, Step, end_of, ident, specs},
     },
@@ -148,6 +148,7 @@ fn scan(
     let mut scopes = vec![Scope::new()];
     let mut ends = vec![f.tokens.len()];
     let mut funcs = Vec::<(usize, bool)>::new();
+    let mut closures = HashMap::new();
     let mut i = 2;
     while i < f.tokens.len() {
         while funcs.last().is_some_and(|&(end, _)| i >= end) {
@@ -177,6 +178,9 @@ fn scan(
                         }
                     }
                     let end = f.pair(h.body).unwrap();
+                    if fun.name == fun.params {
+                        closures.insert(end, i);
+                    }
                     funcs.push((end, fun.results.iter().any(|t| t == RESPONSE)));
                     scopes.push(scope);
                     ends.push(end);
@@ -193,12 +197,7 @@ fn scan(
             }
             "var" if scopes.len() > 1 => {
                 for at in specs(f, i + 1) {
-                    let ty = if f.text(at + 1) == "=" {
-                        s.expr(at + 2, end_of(f, at + 2), &scopes)
-                    } else {
-                        Expr::ty(s.value_type(at + 1))
-                    };
-                    scopes.last_mut().unwrap().insert(f.text(at).to_owned(), ty);
+                    bind_var(s, &mut scopes, at);
                 }
             }
             ":=" => {
@@ -239,61 +238,43 @@ fn scan(
                 scopes.last_mut().unwrap().extend(entries);
             }
             "(" if funcs.last().is_some_and(|&(_, skip)| !skip)
-                && (ident(f.text(i - 1)) || f.text(i - 1) == "]") =>
+                && let Some(start) = call_start(f, i, &closures)
+                && (start == 0 || !matches!(f.text(start - 1), "func" | "defer" | "go")) =>
             {
-                let start = start_of(f, i - 1);
-                if ident(f.text(start))
-                    && !matches!(
-                        f.text(start),
-                        "func"
-                            | "if"
-                            | "for"
-                            | "switch"
-                            | "return"
-                            | "defer"
-                            | "go"
-                            | "case"
-                            | "var"
-                            | "const"
-                            | "type"
-                    )
-                    && (start == 0 || !matches!(f.text(start - 1), "func" | "defer" | "go"))
+                let close = f.pair(i).unwrap();
+                if let Some(sig) = project
+                    .resolve(&s.expr(start, close + 1, &scopes))
+                    .signature
+                    && let Some(slot) = sig.results.iter().position(|ty| {
+                        ty.contains(RESPONSE) && !ty.contains("ResponseController")
+                            || start == i - 1 && helpers.indirect.contains_key(f.text(start))
+                            || ty.rsplit_once('.').is_some_and(|(_, n)| {
+                                n.len() == 1 && n.starts_with(char::is_uppercase)
+                            }) && crate::errcheck::syntax::spans(f, i, false).iter().any(
+                                |&(a, b)| {
+                                    project.resolve(&s.expr(a, b, &scopes)).ty
+                                        == "chan:*net/http.Response"
+                                },
+                            )
+                    })
+                    && !(sig.full == "(*net/http/httptest.ResponseRecorder).Result"
+                        && start >= 1
+                        && matches!(f.text(start - 1), ":=" | "=" | "(" | "," | "return"))
+                    && !(sig.full.starts_with(s.pkg) && helpers.handled.contains(f.text(i - 1)))
                 {
-                    let close = f.pair(i).unwrap();
-                    if let Some(sig) = project
-                        .resolve(&s.expr(start, close + 1, &scopes))
-                        .signature
-                        && let Some(slot) = sig.results.iter().position(|ty| {
-                            ty.contains(RESPONSE) && !ty.contains("ResponseController")
-                                || start == i - 1 && helpers.indirect.contains_key(f.text(start))
-                                || ty.rsplit_once('.').is_some_and(|(_, n)| {
-                                    n.len() == 1 && n.starts_with(char::is_uppercase)
-                                }) && crate::errcheck::syntax::spans(f, i, false).iter().any(
-                                    |&(a, b)| {
-                                        project.resolve(&s.expr(a, b, &scopes)).ty
-                                            == "chan:*net/http.Response"
-                                    },
-                                )
-                        })
-                        && !(sig.full == "(*net/http/httptest.ResponseRecorder).Result"
-                            && start >= 1
-                            && matches!(f.text(start - 1), ":=" | "=" | "(" | "," | "return"))
-                        && !(sig.full.starts_with(s.pkg) && helpers.handled.contains(f.text(i - 1)))
-                    {
-                        let name = binding(f, start, slot);
-                        let limit = if start > 0 && f.text(start - 1) == "=" {
-                            funcs.last().unwrap().0
+                    let name = binding(f, start, slot);
+                    let limit = if start > 0 && f.text(start - 1) == "=" {
+                        funcs.last().unwrap().0
+                    } else {
+                        *ends.last().unwrap()
+                    };
+                    if !handled(s, helpers, name, close + 1, limit, consume) {
+                        let message = if consume {
+                            "response body must be closed and consumed"
                         } else {
-                            *ends.last().unwrap()
+                            "response body must be closed"
                         };
-                        if !handled(s, helpers, name, close + 1, limit, consume) {
-                            let message = if consume {
-                                "response body must be closed and consumed"
-                            } else {
-                                "response body must be closed"
-                            };
-                            out.push(f.finding(i, "BODYCLOSE", message));
-                        }
+                        out.push(f.finding(i, "BODYCLOSE", message));
                     }
                 }
             }
@@ -469,6 +450,22 @@ func F(o Other) {
     http.Get("x")
 }"#;
         assert_eq!(lines(src, false), [12]);
+    }
+
+    #[test]
+    fn parenthesized_and_chained_response_callbacks() {
+        let src = r#"package p
+import "net/http"
+func Later() func() *http.Response { return nil }
+func F(get func() *http.Response) {
+    a := (get)()
+    a.Body.Close()
+    b := (get)()
+    println(b.StatusCode)
+    c := Later()()
+    println(c.StatusCode)
+}"#;
+        assert_eq!(lines(src, false), [7, 9, 9]);
     }
 
     #[test]

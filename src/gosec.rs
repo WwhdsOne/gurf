@@ -4,18 +4,20 @@ use serde_json::Value;
 
 mod flow;
 mod policy;
+mod values;
+pub(crate) use values::conversion;
 
 pub const RULES: &[&str] = &[
-    "G102", "G103", "G104", "G106", "G108", "G109", "G111", "G112", "G114", "G116", "G118", "G124",
-    "G203", "G301", "G302", "G303", "G306", "G307", "G401", "G403", "G404", "G405", "G406", "G501",
-    "G502", "G503", "G504", "G505", "G506", "G507", "G601",
+    "G102", "G103", "G104", "G106", "G108", "G109", "G110", "G111", "G112", "G114", "G115", "G116",
+    "G117", "G118", "G124", "G203", "G301", "G302", "G303", "G306", "G307", "G401", "G403", "G404",
+    "G405", "G406", "G501", "G502", "G503", "G504", "G505", "G506", "G507", "G601", "G602",
 ];
 const MASKS: &[&str] = &["G301", "G302", "G306", "G307"];
 
 pub fn severity(code: &str, message: &str) -> &'static str {
     match code {
-        "G103" | "G104" => "low",
-        "G108" | "G109" | "G116" | "G404" => "high",
+        "G103" | "G104" | "G602" => "low",
+        "G108" | "G109" | "G115" | "G116" | "G404" => "high",
         "G118" if message != flow::CANCEL => "high",
         _ => "medium",
     }
@@ -24,7 +26,7 @@ pub fn severity(code: &str, message: &str) -> &'static str {
 fn confidence(code: &str, message: &str) -> &'static str {
     match code {
         "G112" | "G203" => "low",
-        "G109" | "G111" | "G116" | "G404" | "G601" => "medium",
+        "G109" | "G110" | "G111" | "G115" | "G116" | "G117" | "G404" | "G601" => "medium",
         "G118" if message == flow::BACKGROUND => "medium",
         "G118" if message == flow::LOOP => "low",
         _ => "high",
@@ -78,7 +80,7 @@ pub fn warnings(settings: &Value) -> Vec<String> {
                         .is_some_and(|a| a.iter().all(Value::is_string))
                 })
             }),
-            "G111" => v.as_object().is_some_and(|m| {
+            "G111" | "G117" => v.as_object().is_some_and(|m| {
                 m.iter().all(|(k, v)| {
                     k == "pattern" && v.as_str().is_some_and(|p| regex::Regex::new(p).is_ok())
                 })
@@ -110,14 +112,14 @@ pub fn audit(settings: &Value) -> bool {
     option(settings, "audit")
 }
 
-fn rule<'a>(s: &'a Value, id: &str) -> &'a Value {
+pub(crate) fn rule<'a>(s: &'a Value, id: &str) -> &'a Value {
     s["config"]
         .get(id)
         .or_else(|| s["config"].get(id.to_ascii_lowercase()))
         .unwrap_or(&Value::Null)
 }
 
-fn suppressed(f: &File<'_>, at: usize, code: &str, s: &Value) -> bool {
+pub(crate) fn suppressed(f: &File<'_>, at: usize, code: &str, s: &Value) -> bool {
     if f.nosec.is_empty() || option(s, "nosec") {
         return false;
     }
@@ -234,10 +236,12 @@ fn configured_mode(v: &Value) -> Option<u32> {
 pub fn check(f: &File<'_>, out: &mut Vec<Finding>, settings: &Value) {
     let mut includes = list(&settings["includes"]);
     if includes.clone().next().is_none()
-        || includes.any(|id| !matches!(id, "G104" | "G601") && !MASKS.contains(&id))
+        || includes
+            .any(|id| !matches!(id, "G104" | "G115" | "G117" | "G601") && !MASKS.contains(&id))
     {
         policy::check(f, out, settings);
         flow::check(f, out, settings);
+        values::check(f, out, settings);
     }
     permissions(f, out, settings);
 }
@@ -363,6 +367,27 @@ mod tests {
         let mut out = Vec::new();
         check(&file, &mut out, &settings);
         out.into_iter().map(|f| (f.line, f.code)).collect()
+    }
+
+    #[test]
+    fn slice_initializers_and_reader_origins_are_scoped() {
+        let src = r#"package p
+import ("compress/gzip"; "io")
+func f(r io.Reader, input []int) {
+    var a []int = []int{7}
+    _ = a[0]
+    _ = a[1]
+    a = input
+    _ = a[2]
+    x,_ := gzip.NewReader(r)
+    io.Copy(io.Discard,x)
+    {x := r; io.Copy(io.Discard,x)}
+    io.CopyN(io.Discard,x,64)
+}"#;
+        let mut all = codes(src, json!({"includes":["G110","G602"]}));
+        all.sort();
+        assert_eq!(all, [(6, "G602"), (10, "G110")]);
+        assert_eq!(codes(src, json!({"confidence":"high"})), [(6, "G602")]);
     }
 
     #[test]

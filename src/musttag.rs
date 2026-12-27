@@ -3,6 +3,8 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+mod marshal;
+
 const JSON: &str = "encoding/json";
 const XML: &str = "encoding/xml";
 const YAML: &str = "gopkg.in/yaml.v3";
@@ -487,7 +489,13 @@ impl<'a> Context<'a> {
     }
 }
 
-pub fn check_package(files: &[(&Path, File<'_>)], out: &mut [Vec<Finding>], settings: &Value) {
+pub fn check_package(
+    files: &[(&Path, File<'_>)],
+    out: &mut [Vec<Finding>],
+    settings: Option<&Value>,
+    gosec: Option<&Value>,
+) {
+    let policy = gosec.and_then(marshal::Policy::new);
     let mut groups = HashMap::<_, [Vec<usize>; 2]>::new();
     for (i, (path, f)) in files.iter().enumerate() {
         if !path.extension().is_some_and(|e| e == "go")
@@ -516,7 +524,14 @@ pub fn check_package(files: &[(&Path, File<'_>)], out: &mut [Vec<Finding>], sett
                 package.index(&files[i].1);
             }
             for i in batch {
-                check(&files[i].1, &mut out[i], settings, &package, &mut external);
+                check(
+                    &files[i].1,
+                    &mut out[i],
+                    settings,
+                    policy.as_ref(),
+                    &package,
+                    &mut external,
+                );
             }
         }
     }
@@ -525,13 +540,14 @@ pub fn check_package(files: &[(&Path, File<'_>)], out: &mut [Vec<Finding>], sett
 fn check(
     f: &File<'_>,
     out: &mut Vec<Finding>,
-    settings: &Value,
+    settings: Option<&Value>,
+    policy: Option<&marshal::Policy<'_>>,
     package: &Package<'_>,
     external: &mut impl FnMut(Vec<Qualified>, &str, &str, bool) -> bool,
 ) {
     let global = imports(f);
     let mut configured = HashMap::new();
-    for (key, tag, pos) in settings["functions"]
+    for (key, tag, pos) in settings.unwrap_or(&Value::Null)["functions"]
         .as_array()
         .into_iter()
         .flatten()
@@ -539,7 +555,8 @@ fn check(
     {
         configured.insert(key, (tag, pos));
     }
-    if configured.is_empty()
+    if policy.is_none()
+        && configured.is_empty()
         && !global
             .values()
             .any(|v| matches!(v, Kind::Imported(JSON | XML | YAML | TOML | MAP | SQL, "")))
@@ -618,18 +635,27 @@ fn check(
                 cx.bind(start);
             }
             "." if i > 0 && f.text(i + 2) == "(" => {
-                let receiver = if f.text(i - 1) == ")" {
-                    cx.resolve(f.pair(i - 1).unwrap().saturating_sub(3), i)
+                let (at, receiver) = if f.text(i - 1) == ")" {
+                    let at = f.pair(i - 1).unwrap().saturating_sub(3);
+                    (at, cx.resolve(at, i))
                 } else if i > 1 && f.text(i - 2) == "." {
                     continue;
                 } else {
-                    cx.lookup(f.text(i - 1))
+                    (i - 1, cx.lookup(f.text(i - 1)))
                 };
                 let Kind::Imported(path, recv) = receiver else {
                     continue;
                 };
                 let name = f.text(i + 1);
                 let key = (path, recv, name);
+                if let Some(policy) = policy
+                    && let Some(issue) = policy.check(&cx, at, i, key)
+                {
+                    out.push(issue);
+                }
+                if settings.is_none() {
+                    continue;
+                }
                 let cfg = configured.get(&key);
                 let Some((tag, pos)) = cfg.copied().or_else(|| builtin(key)) else {
                     continue;
@@ -663,10 +689,48 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn marshal_policy_respects_custom_methods_and_field_omission() {
+        let src = r#"package sample
+import j "encoding/json"
+type Public struct { Internal string `json:"-"` }
+type Private struct { Internal string }
+func (p Public) MarshalJSON() ([]byte,error) {
+    return j.Marshal(Private{})
+}
+func write(p Public, q Private) {
+    j.Marshal(p)
+    j.Marshal(q)
+    j.Marshal(struct{Internal string `json:"-"`}{})
+    j.Marshal(Private{Internal:format()})
+    j.Unmarshal(nil,&q)
+}"#;
+        let mut results = [Vec::new()];
+        let cfg = json!({"config":{"G117":{"pattern":"^Internal$"}}});
+        check_package(
+            &[(Path::new("p.go"), File::parse(src).unwrap())],
+            &mut results,
+            None,
+            Some(&cfg),
+        );
+        assert_eq!(
+            results[0]
+                .iter()
+                .map(|d| (d.line, d.code))
+                .collect::<Vec<_>>(),
+            [(10, "G117")]
+        );
+    }
+
     fn scan(src: &str, config: Value) -> Vec<(usize, usize)> {
         let file = File::parse(src).unwrap();
         let mut results = [Vec::new()];
-        check_package(&[(Path::new("p.go"), file)], &mut results, &config);
+        check_package(
+            &[(Path::new("p.go"), file)],
+            &mut results,
+            Some(&config),
+            None,
+        );
         let [out] = results;
         out.into_iter().map(|d| (d.line, d.column)).collect()
     }
@@ -824,7 +888,7 @@ func test(l Leaf) { json.Marshal(l); json.Marshal(OnlyTest{}) }"#,
         let files =
             inputs.map(|(path, src)| (std::path::Path::new(path), File::parse(src).unwrap()));
         let mut out = files.each_ref().map(|_| vec![]);
-        check_package(&files, &mut out, &Value::Null);
+        check_package(&files, &mut out, Some(&Value::Null), None);
         assert_eq!(out.each_ref().map(Vec::len), [0, 1, 0, 0, 2, 0, 0, 0]);
         assert_eq!(out[1][0].line, 4);
     }
@@ -867,7 +931,8 @@ func f(r *m.Row){
         check_package(
             &[(&dir.join("src.go"), File::parse(src).unwrap())],
             &mut out,
-            &Value::Null,
+            Some(&Value::Null),
+            None,
         );
         assert_eq!(out[0].iter().map(|d| d.line).collect::<Vec<_>>(), [4, 6]);
     }

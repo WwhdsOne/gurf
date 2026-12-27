@@ -337,52 +337,69 @@ impl<'a> Project<'a> {
     }
 
     pub fn is_error(&mut self, ty: &str) -> bool {
-        self.implements_error(ty, &mut 64)
-    }
-
-    fn implements_error(&mut self, ty: &str, remaining: &mut usize) -> bool {
-        if *remaining == 0 {
-            return false;
-        }
-        *remaining -= 1;
+        // errcheck considers the declared result, including named pointer
+        // types, but doesn't follow an alias at the top level.
         if ty == "error" {
             return true;
         }
-        // errcheck checks named and pointer results, not an alias declaration
-        // itself. Do not erase the signature's spelling when following aliases.
-        if ty.starts_with("[]") {
+        if !ty.contains('.') || ty.starts_with("[]") {
             return false;
         }
-        let (named, args) = parts(ty);
-        let plain = named.trim_start_matches('*');
-        let Some((pkg, _)) = plain.rsplit_once('.') else {
-            return false;
-        };
-        let api = self.api(pkg);
-        if api.errors.contains(named) || api.errors.contains(plain) {
-            return true;
+        let mut level = vec![(ty.to_owned(), false)];
+        let mut seen = HashSet::new();
+        let mut root = true;
+        while !level.is_empty() {
+            if seen.len() + level.len() > 512 {
+                return false;
+            }
+            let mut next = Vec::new();
+            let mut found = false;
+            for (ty, pointer) in level {
+                let ty = if root { ty } else { self.unalias(ty) };
+                let pointer = pointer || ty.starts_with('*');
+                let plain = ty.trim_start_matches('*');
+                if !seen.insert(plain.to_owned()) {
+                    continue;
+                }
+                if plain == "error" {
+                    if found {
+                        return false;
+                    }
+                    found = true;
+                    continue;
+                }
+                let (name, args) = parts(plain);
+                let Some((pkg, _)) = name.rsplit_once('.') else {
+                    continue;
+                };
+                let api = self.api(pkg);
+                let key = format!("{name}.Error");
+                if api.funcs.contains_key(&key) || api.values.contains_key(&key) {
+                    if found
+                        || !(api.errors.contains(name)
+                            || pointer && api.errors.contains(&format!("*{name}")))
+                    {
+                        return false;
+                    }
+                    found = true;
+                } else if let Some(parents) = api.embedded.get(name) {
+                    if next.len() + parents.len() > 512 {
+                        return false;
+                    }
+                    let bindings = api
+                        .parameters
+                        .get(name)
+                        .map_or_else(Bindings::default, |p| p.bind(args));
+                    next.extend(parents.iter().map(|p| (bindings.apply(p), pointer)));
+                }
+            }
+            if found {
+                return true;
+            }
+            level = next;
+            root = false;
         }
-        let Some(parents) = api.embedded.get(plain) else {
-            return false;
-        };
-        let key = format!("{plain}.Error");
-        if api.funcs.contains_key(&key) || api.values.contains_key(&key) {
-            return false;
-        }
-        let bindings = api
-            .parameters
-            .get(plain)
-            .map_or_else(Bindings::default, |p| p.bind(args));
-        let parents = parents.clone();
-        parents
-            .iter()
-            .filter(|parent| {
-                let parent = self.unalias(bindings.apply(parent));
-                self.implements_error(&parent, remaining)
-            })
-            .take(2)
-            .count()
-            == 1
+        false
     }
 
     fn unalias(&mut self, ty: String) -> String {
@@ -395,7 +412,9 @@ impl<'a> Project<'a> {
         if ty.starts_with('@') || ty.starts_with("fn:") {
             return ty;
         }
-        for _ in 0..20 {
+        let mut seen = HashSet::new();
+        let mut budget = 256 * 1024;
+        loop {
             let base = ty.trim_start_matches(['*', '[', ']']);
             let (name, args) = parts(base);
             let Some((pkg, _)) = name.rsplit_once('.') else {
@@ -411,6 +430,12 @@ impl<'a> Project<'a> {
             }) else {
                 return ty;
             };
+            // Track the instantiated alias, not just its declaration:
+            // Identity[Identity[int]] is finite, while A[T] = *A[T] is not.
+            if ty.len() > budget || !seen.insert(base.to_owned()) {
+                return String::new();
+            }
+            budget -= ty.len();
             let next = api
                 .parameters
                 .get(name)
@@ -420,7 +445,6 @@ impl<'a> Project<'a> {
             }
             ty.replace_range(ty.len() - base.len().., &next);
         }
-        String::new()
     }
 
     // Search one level of embedded fields at a time. A shallow method
@@ -436,8 +460,8 @@ impl<'a> Project<'a> {
         let (name, explicit) = parts(name);
         let mut frontier = vec![ty.to_owned()];
         let mut visited = HashSet::new();
-        for _ in depth..=20 {
-            if frontier.is_empty() || frontier.len() > 512 {
+        while !frontier.is_empty() {
+            if visited.len() + frontier.len() > 512 {
                 return None;
             }
             let mut next = Vec::new();
@@ -453,7 +477,7 @@ impl<'a> Project<'a> {
                 } else {
                     continue;
                 };
-                if !visited.insert(ty.clone()) {
+                if !visited.insert(ty.trim_start_matches('*').to_owned()) {
                     continue;
                 }
                 let api = self.api(pkg);
@@ -493,13 +517,7 @@ impl<'a> Project<'a> {
                                 ty
                             };
                             if let Some(actual) = actual {
-                                bindings.infer(pattern, &actual, 0);
-                                if bindings.needs(pattern) {
-                                    // A function literal or method value may match a
-                                    // named function parameter by its underlying type.
-                                    let shape = self.expand(pattern.clone(), true);
-                                    bindings.infer(&shape, &self.expand(actual, true), 0);
-                                }
+                                bindings.infer(pattern, actual, |t| self.expand(t, true));
                             }
                         }
                     }
@@ -531,6 +549,9 @@ impl<'a> Project<'a> {
                         signature: None,
                     });
                 } else if let Some(parents) = api.embedded.get(prefix) {
+                    if next.len() + parents.len() > 512 {
+                        return None;
+                    }
                     next.extend(parents.iter().map(|p| bindings.apply(p)));
                 }
             }
@@ -710,6 +731,66 @@ var failure Fault"#;
     fn recursive_embeds_and_unknown_methods_terminate() {
         let d = "package p; type Link[T any] struct { *Link[T]; Data T }; var item Link[int]";
         assert!(inspect(d, "item.Missing()").signature.is_none());
+    }
+
+    #[test]
+    fn alias_inference_descends_into_maps_slices_and_pointers() {
+        let d = r#"package p
+type Node[T any] struct { Value T; Next *Node[T] }
+type Ref[T any] = *Node[T]
+type Series[T any] = map[string][]Ref[T]
+type Root[T any] = Ref[Series[T]]
+type ID uint
+func Read[T any](x *Node[map[string][]*Node[T]]) T { panic(0) }
+func Back[T any](x *Node[Ref[T]]) T { panic(0) }
+var head Root[error]
+var old *Node[*Node[ID]]"#;
+        assert_eq!(inspect(d, "Read(head.Next.Next)").ty, "error");
+        assert_eq!(inspect(d, "Back(old)").ty, "p.ID");
+    }
+
+    #[test]
+    fn long_alias_and_promotion_paths_terminate_on_cycles() {
+        let mut d = String::from(
+            "package p; type N0[T any] struct{Value T}; func(n N0[T]) Read()T{return n.Value}; type V0[T any] = N48[T];",
+        );
+        for i in 1..=48 {
+            let prev = i - 1;
+            d.push_str(&format!(
+                "type N{i}[T any] struct{{*N{prev}[T]}}; type V{i}[T any] = V{prev}[T];"
+            ));
+        }
+        d.push_str("var item V48[error]; type Loop[T any]=*Loop[T]; var invalid Loop[int]");
+        assert_eq!(inspect(&d, "item.Read()").ty, "error");
+        assert!(inspect(&d, "invalid").ty.is_empty());
+    }
+
+    #[test]
+    fn nested_type_arguments_survive_beyond_callback_depth_limit() {
+        let nest = |inner: &str| format!("{}{}{}", "Cell[".repeat(52), inner, "]".repeat(52));
+        let d = format!(
+            "package p; type Cell[T any] struct{{V T}}; func Leaf[T any](v {}) T {{panic(0)}}; var root {}",
+            nest("T"),
+            nest("error")
+        );
+        assert_eq!(inspect(&d, "Leaf(root)").ty, "error");
+    }
+
+    #[test]
+    fn recursive_pointer_does_not_hide_promoted_error() {
+        let d = r#"package p
+type Reason struct{}
+func (Reason) Error() string {return ""}
+type Failure struct{ *Failure; Reason }
+type Bare struct{ *Bare }
+type Mask struct{ *Failure }
+func (Mask) Error(n int) string {return ""}"#;
+        let mut project = Project::new(Path::new(""), "p");
+        let f = File::parse(d).unwrap();
+        project.local.index(&Source::new(&f, "p"));
+        assert!(project.is_error("*p.Failure"));
+        assert!(!project.is_error("*p.Bare"));
+        assert!(!project.is_error("*p.Mask"));
     }
 
     #[test]

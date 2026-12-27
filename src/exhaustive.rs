@@ -867,6 +867,52 @@ mod tests {
     }
 
     #[test]
+    fn large_intermediates_can_cancel_before_conversion() {
+        let rows = scan(
+            r#"
+const big = 1 << 501
+const A = Shade(big + 1 - big)
+const B = Shade((big | 2) % big)
+const C = Shade((big ^ big) >> 255)
+func choose(x Shade) {switch x {case A,B,C:}}
+"#,
+            Value::Null,
+        );
+        assert!(rows.is_empty(), "{rows:?}");
+    }
+
+    #[test]
+    fn exact_untyped_fractions_and_typed_rounding() {
+        let rows = scan(
+            r#"
+type Rate float64
+const (A Rate = 1.0/3; B Rate = 0x1.5555555555555p-2; C Rate = .1+.2; D Rate=3e-1)
+const (Unit = Shade((1.0/3)*3); Zero = Shade(1/3))
+func choose(x Rate, y Shade) {switch x {case C:};switch y {case Unit,Zero,Green:}}
+"#,
+            Value::Null,
+        );
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].message.ends_with("colors.A|colors.B"));
+    }
+
+    #[test]
+    fn single_precision_rounding_is_applied_after_typed_operations() {
+        let rows = scan(
+            r#"
+type Tick float32
+const (A Tick = 1<<24; B = A+1; C = Tick(16777218); D = Tick(16777219); E Tick = 16777217.0000000000000001)
+func choose(t Tick) {switch t {case C,D:}}
+"#,
+            Value::Null,
+        );
+        assert_eq!(
+            rows[0].message,
+            "missing cases in switch of type colors.Tick: colors.A|colors.B"
+        );
+    }
+
+    #[test]
     fn forward_values_keep_declaration_order_across_files() {
         let first=File::parse("package p\nconst (First = Next; More = Flag(1 << (shift+1)))\nfunc use(v Flag){switch v{}}").unwrap();
         let second=File::parse("package p\ntype Flag uint64\nconst (shift=62; Next Flag=1<<shift; High Flag=0x8000_0000_0000_0000)").unwrap();

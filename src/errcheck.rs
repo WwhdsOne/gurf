@@ -60,11 +60,25 @@ fn check(f: &File<'_>, out: &mut Vec<Finding>) {
     configured(f, out, &Value::Null);
 }
 
-pub(crate) fn start_of(f: &File<'_>, mut i: usize) -> usize {
-    loop {
+pub(crate) fn start_of(f: &File<'_>, i: usize) -> usize {
+    callee_head(f, i).unwrap_or(i)
+}
+
+// Match the expression parser's bound. A chain of returned functions should
+// not require walking an ever longer prefix for each successive pair of ().
+const MAX_STEPS: usize = 40;
+fn callee_head(f: &File<'_>, mut i: usize) -> Option<usize> {
+    for _ in 0..=MAX_STEPS {
         if matches!(f.text(i), ")" | "]") {
             let open = f.pair(i).unwrap();
-            i = if open > 0 && (ident(f.text(open - 1)) || matches!(f.text(open - 1), "]" | ")")) {
+            i = if open > 0
+                && f.tokens[open - 1].line == f.tokens[open].line
+                && !matches!(
+                    f.text(open - 1),
+                    "go" | "defer" | "return" | "if" | "switch" | "for" | "case"
+                )
+                && (ident(f.text(open - 1)) || matches!(f.text(open - 1), "]" | ")"))
+            {
                 open - 1
             } else {
                 open
@@ -72,10 +86,81 @@ pub(crate) fn start_of(f: &File<'_>, mut i: usize) -> usize {
         } else if i >= 2 && f.text(i - 1) == "." {
             i -= 2;
         } else {
-            break;
+            return Some(i);
         }
     }
-    i
+    None
+}
+
+fn callable(f: &File<'_>, start: usize, open: usize) -> bool {
+    if start >= open {
+        return false;
+    }
+    match f.text(start) {
+        "func" => open > start + 1 && f.text(start + 1) == "(",
+        "(" => true,
+        "if" | "for" | "switch" | "return" | "case" | "var" | "go" | "defer" | "select"
+        | "range" | "const" | "type" => false,
+        name => ident(name),
+    }
+}
+
+// A statement may call the result of another call or a function literal.
+// Only join adjacent tokens across lines when Go would not insert a semicolon.
+pub(crate) fn call_start(
+    f: &File<'_>,
+    open: usize,
+    closures: &HashMap<usize, usize>,
+) -> Option<usize> {
+    let prev = open.checked_sub(1)?;
+    if f.tokens[prev].line != f.tokens[open].line {
+        return None;
+    }
+    if f.text(prev) == "}" {
+        return closures.get(&prev).copied();
+    }
+    if !ident(f.text(prev)) && !matches!(f.text(prev), ")" | "]") {
+        return None;
+    }
+    let start = callee_head(f, prev)?;
+    if start > 0
+        && f.text(start) == "("
+        && f.text(start - 1) == "}"
+        && f.tokens[start].line == f.tokens[start - 1].line
+    {
+        return closures.get(&(start - 1)).copied();
+    }
+    callable(f, start, open).then_some(start)
+}
+
+pub(crate) fn bind_var(s: &Source<'_>, scopes: &mut [Scope], start: usize) {
+    let f = s.f;
+    let mut last = start;
+    while f.text(last + 1) == "," {
+        last += 2;
+    }
+    let inferred = f.text(last + 1) == "=";
+    let mut rhs = last + 2;
+    let mut end = if inferred { end_of(f, rhs) } else { rhs };
+    let mut value = if inferred {
+        s.expr(rhs, end, scopes)
+    } else {
+        Expr::ty(s.value_type(last + 1))
+    };
+    let multiple = inferred && f.text(end) == ",";
+    let mut bindings = Scope::new();
+    for (slot, i) in (start..=last).step_by(2).enumerate() {
+        if multiple && slot > 0 {
+            rhs = end + 1;
+            end = end_of(f, rhs);
+            value = s.expr(rhs, end, scopes);
+        }
+        if f.text(i) != "_" {
+            let result = if inferred && !multiple { slot } else { 0 };
+            bindings.insert(f.text(i).to_owned(), value.clone().slot(result));
+        }
+    }
+    scopes.last_mut().unwrap().extend(bindings);
 }
 
 fn statement(f: &File<'_>, start: usize, end: usize) -> bool {
@@ -165,22 +250,7 @@ struct Analyzer<'a, 'b, 'c> {
 impl Analyzer<'_, '_, '_> {
     fn report(&mut self, start: usize, open: usize, slot: Option<(usize, usize)>) {
         let f = self.s.f;
-        if !ident(f.text(start))
-            || matches!(
-                f.text(start),
-                "func"
-                    | "if"
-                    | "for"
-                    | "switch"
-                    | "return"
-                    | "case"
-                    | "var"
-                    | "go"
-                    | "defer"
-                    | "select"
-                    | "range"
-            )
-        {
+        if !callable(f, start, open) {
             return;
         }
         let signature = if f.text(start) == "recover"
@@ -336,6 +406,7 @@ fn scan<'a>(
         audit,
     };
     let mut bodies = HashMap::new();
+    let mut closures = HashMap::new();
     let mut controls = Vec::new();
     let mut literals = vec![false];
     for (i, t) in f.tokens.iter().enumerate() {
@@ -344,6 +415,9 @@ fn scan<'a>(
                 let Some(func) = s.function(i) else { continue };
                 if f.text(func.body) != "{" {
                     continue;
+                }
+                if func.name == func.params {
+                    closures.entry(f.pair(func.body).unwrap()).or_insert(i);
                 }
                 let mut scope = Scope::new();
                 let results = f.pair(func.params).unwrap() + 1;
@@ -359,7 +433,7 @@ fn scan<'a>(
                         }
                     }
                 }
-                bodies.insert(func.body, scope);
+                bodies.entry(func.body).or_insert(scope);
             }
             "if" | "switch" | "for" if i > 0 && f.text(i - 1) != "else" => {
                 a.scopes.push(Scope::new());
@@ -381,30 +455,13 @@ fn scan<'a>(
             }
             "var" | "const" if a.scopes.len() > 1 => {
                 for start in specs(f, i + 1) {
-                    let mut last = start;
-                    while f.text(last + 1) == "," {
-                        last += 2;
-                    }
-                    let ty = if f.text(last + 1) == "=" {
-                        s.expr(last + 2, end_of(f, last + 2), &a.scopes)
-                    } else {
-                        Expr::ty(s.value_type(last + 1))
-                    };
-                    for (n, k) in (start..=last).step_by(2).enumerate() {
-                        let e = if f.text(last + 1) == "=" {
-                            ty.clone().slot(n)
-                        } else {
-                            ty.clone()
-                        };
-                        a.scopes.last_mut().unwrap().insert(f.text(k).to_owned(), e);
-                    }
+                    bind_var(s, &mut a.scopes, start);
                 }
             }
             ":=" | "=" if i > 0 && (t.text == ":=" || audit || settings["check-blank"] == true) => {
                 a.assignment(i)
             }
-            "(" if i > 0 && (ident(f.text(i - 1)) || f.text(i - 1) == "]") => {
-                let start = start_of(f, i - 1);
+            "(" if let Some(start) = call_start(f, i, &closures) => {
                 if !literals.last().copied().unwrap_or_default()
                     && statement(f, start, f.pair(i).unwrap())
                 {
@@ -440,6 +497,65 @@ fn scan<'a>(
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+
+    #[test]
+    fn indirect_statements_respect_grouping_return_slots_and_go_semicolons() {
+        let src = r#"package p
+func delayed() func() error { return nil }
+func F(f func() error, ok func() bool) {
+    delayed()()
+    ok()
+    (f)()
+    (ok)()
+    defer (delayed())()
+    go func() error { return nil }()
+    (func() bool { return false })()
+    var skip, work = ok, (f)
+    skip()
+    work()
+    if err := delayed()(); err != nil { return }
+    _ = f()
+}"#;
+        let mut out = vec![];
+        check(&File::parse(src).unwrap(), &mut out);
+        assert_eq!(
+            out.iter().map(|item| item.line).collect::<Vec<_>>(),
+            [4, 6, 8, 9, 13]
+        );
+    }
+
+    #[test]
+    fn grouped_calls_are_distinct_from_grouped_callbacks() {
+        let src = r#"package p
+func F(cb func() error) {
+    _ = (cb())
+    _ = (cb)()
+    func() func() error { return cb }()()
+    if err := (cb)(); err != nil { return }
+}"#;
+        let mut out = vec![];
+        configured(
+            &File::parse(src).unwrap(),
+            &mut out,
+            &json!({"check-blank":true}),
+        );
+        assert_eq!(out.iter().map(|item| item.line).collect::<Vec<_>>(), [4, 5]);
+    }
+
+    #[test]
+    fn long_callback_chains_stop_at_the_expression_limit() {
+        let src = format!(
+            "package p; type Chain func() Chain; func F(next Chain) {{ next{} }}",
+            "()".repeat(MAX_STEPS * 4)
+        );
+        let f = File::parse(&src).unwrap();
+        let last = f.tokens.len() - 3;
+        assert_eq!(f.text(last), "(");
+        assert_eq!(call_start(&f, last, &HashMap::new()), None);
+        let mut out = vec![];
+        check(&f, &mut out);
+        assert!(out.is_empty());
+    }
 
     #[test]
     fn package_methods_chains_and_embedded_interfaces() {
