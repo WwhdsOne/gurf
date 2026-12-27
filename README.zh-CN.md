@@ -25,13 +25,13 @@
 
 </details>
 
-## 2.108 秒，22,914 条诊断逐条一致
+## 2.198 秒，22,914 条诊断逐条一致
 
-Gurf 与 [golangci-lint v2.14.0](https://github.com/golangci/golangci-lint/releases/tag/v2.14.0) 在 8 个 Go 模块上运行[同一份 31 项配置](testdata/combined.yml)。**Gurf 耗时中位数为 2.108 秒，golangci-lint 为 6.516 秒**。这组任务上 Gurf 的处理速度是原版的 **3.09 倍**。
+Gurf 与 [golangci-lint v2.14.0](https://github.com/golangci/golangci-lint/releases/tag/v2.14.0) 在 8 个 Go 模块上运行[同一份 31 项配置](testdata/combined.yml)。**Gurf 耗时中位数为 2.198 秒，golangci-lint 为 6.326 秒**。这组任务上 Gurf 的处理速度是原版的 **2.88 倍**。
 
 [计时的五轮](docs/combined-benchmark.csv)中，每轮 22,914 条诊断都匹配。我们逐条核对检查项、模块相对路径、行号、字节列号、消息和严重级别，重复项按出现次数计数。Gurf 在空 `PATH` 下运行，可读取本地依赖缓存。两边都把 `gosec` 限定为未处理错误规则 `G104`。
 
-[8 项类型相关检查](testdata/types.yml)单独运行时，两边的 3,970 条诊断全部一致。它们已计入上述总数。另有 19 组类型和数据流样例共 158 条诊断逐条一致。最新样例覆盖[局部指针别名](benchmarks/fixtures/ssaalias/)和[同包跨文件调用](benchmarks/fixtures/ssacalls/)。详见[复现步骤](benchmarks/README.md)和[逐模块结果](benchmarks/results.txt)。
+[8 项类型相关检查](testdata/types.yml)单独运行时，两边的 3,970 条诊断全部一致。它们已计入上述总数。另有 21 组类型和数据流样例共 167 条诊断逐条一致，包含[多级指针与堆别名](benchmarks/fixtures/ssaheap/)和[跨包调用](benchmarks/fixtures/ssacross/)。详见[复现步骤](benchmarks/README.md)和[逐模块结果](benchmarks/results.txt)。
 
 <details>
 <summary>复现 31 项检查的测速</summary>
@@ -83,8 +83,9 @@ Gurf 自动查找 `.golangci.yml`、`.golangci.yaml`、`.golangci.json` 或 `.go
 - `config audit` 列出实际启用的原生检查和无法应用的显式配置。存在迁移警告时返回 1。建议先保留原 CI 任务，在自己的项目上核对结果。
 - `run --strict-config` 遇到迁移警告会在扫描前返回 2。审计通过表示配置项已识别，具体规则仍可能给出与原版不同的诊断。
 - 跨包分析读取当前模块、`go.work` 成员、`replace` 指向的本地源码、`vendor` 和模块缓存。依赖包和主包使用相同的构建标签。用 `GOWORK=off` 关闭工作区，或用绝对路径指定工作区文件。Gurf 不会启动 Go 或下载依赖。Gurf 会沿本地模块清单解析间接依赖。缓存缺失、深层递归类型及动态分派仍可能导致漏报。
-- golangci-lint v2.14.0 内置的 61 个 `gosec` 规则编号中，Gurf 已实现其中 59 个的检查逻辑。[调用参数检查](benchmarks/fixtures/argumentpolicy/)与[消息处理检查](benchmarks/fixtures/formatpolicy/)追踪函数内的赋值。G407 和 G408 仍未实现。建议在 CI 中保留原版安全检查。
-- [G101](benchmarks/fixtures/literalentropy/) 根据字符类别、连续序列、重复字符和日期特征估算熵值，暂不匹配厂商特定模式和词典。[组合词样例](benchmarks/fixtures/literalwords/)在两套配置下各多报 1 条。G101 的 JSON 输出会隐藏命中的源码行。
+- SA4017 沿同一 Go 模块内的直接调用追踪返回值。遇到递归环、动态分派或无法确认的副作用时，Gurf 会跳过判断。堆别名分析要求控制流合并后仍能确定指针目标。
+- golangci-lint v2.14.0 的 61 个 `gosec` 规则编号中，Gurf 已为 60 个实现了检查逻辑。[G408](benchmarks/fixtures/callbackstate/) 在本地桩上核对了 17 条回调写入诊断。G407 仍未实现。建议在 CI 中保留原版安全检查。
+- [G101](benchmarks/fixtures/literalrank/) 使用[四份英语词频和姓名数据](THIRD_PARTY_NOTICES.md)，结合大小写、重复字符和连续序列评分。[组合词样例](benchmarks/fixtures/literalwords/)的两条多报已消除。仍未包含上游口令表和厂商特定模式，部分符号和 Unicode 文本的评分可能有差异。JSON 输出会隐藏命中的源码行。
 - 61 个编号的配置校验结果都与原版一致。如果生效的规则中仍有未实现的检查，`config audit` 会列出编号，`run --strict-config` 会以状态码 2 退出。详见[配置和诊断对照方法](benchmarks/README.md)。
 
 ```sh

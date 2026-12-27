@@ -41,8 +41,8 @@ pub(crate) fn ssa(file: &File<'_>) -> Ssa {
     let mut result = Ssa::default();
     analyze(file, false, true, |mut a| {
         if let Some(trace) = a.trace {
-            a.aliases.finish(&mut a.escaped);
-            result.extend(trace, &a.flow, &a.escaped);
+            let storage = a.aliases.finish(&trace, &a.flow, &mut a.escaped);
+            result.extend(&trace, &a.flow, &a.escaped, storage);
         }
     });
     result
@@ -226,9 +226,12 @@ impl<'a> Analyzer<'a> {
         if self.deferred && matches!(f.text(op), "/=" | "%=") {
             self.read_results();
         }
-        let address =
-            self.trace.is_some() && (short || var) && self.bind_address(start, op, end, var);
-        if !address {
+        let mut address = if self.trace.is_some() && !compound {
+            self.address_rhs(start, op, end, var)
+        } else {
+            None
+        };
+        if address.is_none() {
             self.expr(op + 1, end);
         }
         // Go evaluates all index and pointer operands before committing any
@@ -273,6 +276,8 @@ impl<'a> Analyzer<'a> {
                 } else if let Some((_, cell, at)) = stores.next_if(|&(token, _, _)| token == lhs)
                     && let Some(trace) = &mut self.trace
                 {
+                    self.aliases
+                        .assign(cell, at, address.take(), &mut self.escaped, true);
                     trace.write(self.flow.current, cell, at);
                 }
             } else if name != "_" {
@@ -291,9 +296,8 @@ impl<'a> Analyzer<'a> {
                         self.read(id, lhs);
                     }
                     if let Some(trace) = &mut self.trace {
-                        if id != lhs {
-                            self.aliases.reassigned(id, &mut self.escaped);
-                        }
+                        self.aliases
+                            .assign(id, lhs, address.take(), &mut self.escaped, false);
                         trace.write(self.flow.current, id, lhs);
                     } else if op == end || (short && zero_initializer(f, rhs, arg_end)) {
                         self.flow.read(id);
@@ -304,6 +308,10 @@ impl<'a> Analyzer<'a> {
             }
             i = next + 1;
             rhs = arg_end + 1;
+        }
+        if let Some(address) = address {
+            // The destination couldn't be resolved to a local binding.
+            self.escaped.insert(address.root);
         }
     }
 

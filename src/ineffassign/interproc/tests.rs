@@ -1,5 +1,104 @@
 use super::*;
 
+fn module() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("go.mod"),
+        "module example.org/local\n\ngo 1.23\n",
+    )
+    .unwrap();
+    dir
+}
+
+fn source(root: &Path, path: &str, src: &str) {
+    let file = root.join(path);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, src).unwrap();
+}
+
+#[test]
+fn local_imports_respect_package_names_alias_scopes_and_effects() {
+    let dir = module();
+    let root = dir.path();
+    source(
+        root,
+        "helpers-v2/a.go",
+        r#"package data
+func split(x int)(int,int){return x,x+1}
+var total int
+func Bump(x int)int {total=x;return x+1}"#,
+    );
+    source(
+        root,
+        "helpers-v2/b.go",
+        "package data;func Pair(x int)(int,int){return split(x)}",
+    );
+    source(
+        root,
+        "helpers-v2/shadow_test.go",
+        "package data;func Pair(x int)(int,int){panic(0)}",
+    );
+    source(
+        root,
+        "helpers-v2/excluded.go",
+        "//go:build ignore\n\npackage other",
+    );
+    source(
+        root,
+        "adapter/reorder.go",
+        r#"package adapter
+import "example.org/local/helpers-v2"
+func Pair(x int)(int,int) {a,b:=data.Pair(x);return b,a}
+func Changed(x int)int {return data.Bump(x)}"#,
+    );
+    let client = root.join("client.go");
+    let client = client.to_str().unwrap();
+    let src = r#"package main
+import h "example.org/local/adapter"
+func pair(n int)(int,int) {return h.Pair(n)}
+func run(n int){
+    h.Pair(n)
+    pair(n)
+    h.Changed(n)
+    _, _ = h.Pair(n)
+}
+func shadow(h struct{Pair func(int)}){h.Pair(1)}"#;
+    let mut issues = diagnostics(&[(client, src)]);
+    issues.sort_unstable();
+    assert_eq!(issues, [(0, 5, "Pair".into()), (0, 6, "pair".into())]);
+}
+
+#[test]
+fn import_cycles_unavailable_packages_and_nested_modules_stay_unknown() {
+    let dir = module();
+    let root = dir.path();
+    for (a, b) in [("a", "b"), ("b", "a")] {
+        source(
+            root,
+            &format!("{a}/f.go"),
+            &format!(
+                "package {a};import x \"example.org/local/{b}\";func Step(n int)int{{return x.Step(n)}}"
+            ),
+        );
+    }
+    source(root, "nested/go.mod", "module example.org/local/nested\n");
+    source(
+        root,
+        "nested/f.go",
+        "package nested;func Step(x int)int{return x+1}",
+    );
+    let client = root.join("main.go");
+    let src = r#"package p
+import (
+ a "example.org/local/a"
+ b "example.org/local/missing"
+ c "example.org/local/nested"
+ d "example.org/local/../nested"
+)
+func run(){a.Step(0);b.Step(1);c.Step(2);d.Step(3)}"#;
+    assert!(diagnostics(&[(client.to_str().unwrap(), src)]).is_empty());
+}
+
 fn diagnostics(sources: &[(&str, &str)]) -> Vec<(usize, usize, String)> {
     let files: Vec<_> = sources
         .iter()
@@ -20,6 +119,36 @@ fn diagnostics(sources: &[(&str, &str)]) -> Vec<(usize, usize, String)> {
             })
         })
         .collect()
+}
+
+#[test]
+fn deep_imports_are_bounded_and_do_not_hide_unrelated_local_calls() {
+    let dir = module();
+    let root = dir.path();
+    for n in 0..20 {
+        source(
+            root,
+            &format!("layer{n}/f.go"),
+            &format!(
+                "package layer;import next \"example.org/local/layer{}\";func Step(v int)int{{return next.Step(v)}}",
+                n + 1
+            ),
+        );
+    }
+    source(
+        root,
+        "layer20/f.go",
+        "package layer;func Step(v int)int{return v+1}",
+    );
+    let client = root.join("main.go");
+    let src = r#"package p
+import first "example.org/local/layer0"
+func local(v int) int {return v+1}
+func run(){first.Step(1);local(2)}"#;
+    assert_eq!(
+        diagnostics(&[(client.to_str().unwrap(), src)]),
+        [(0, 4, "local".into())]
+    );
 }
 
 #[test]

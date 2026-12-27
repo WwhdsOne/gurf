@@ -371,7 +371,7 @@ fn analyze<'a>(
         crate::revive::check_package(&files, &mut findings, &settings["revive"]);
     }
     if enabled("staticcheck") {
-        crate::staticcheck::check_package(&files, &mut findings, &settings["staticcheck"]);
+        crate::staticcheck::check_package(&files, &mut findings, &cfg.settings);
     }
     let unchecked = enabled("gosec") && crate::gosec::enabled(&settings["gosec"], "G104");
     if enabled("gosec")

@@ -22,10 +22,12 @@ pub const CHECKS: &[&str] = &[
 pub fn check_package(
     files: &[(&std::path::Path, File<'_>)],
     out: &mut [Vec<Finding>],
-    _settings: &serde_json::Value,
+    settings: &crate::settings::Settings,
 ) {
     symbols::check(files, out);
-    crate::ineffassign::interproc::check(files, out);
+    if settings.allows("SA4017") {
+        crate::ineffassign::interproc::check(files, out);
+    }
     usage::check_package(files, out);
     for ((path, file), findings) in files.iter().zip(out) {
         if path.extension().is_some_and(|ext| ext == "go") {

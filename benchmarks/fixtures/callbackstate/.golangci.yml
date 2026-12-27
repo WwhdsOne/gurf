@@ -1,0 +1,16 @@
+version: "2"
+linters:
+  default: none
+  enable: [gosec]
+  settings:
+    gosec:
+      includes: [G408]
+issues:
+  max-same-issues: 0
+  max-issues-per-linter: 0
+  uniq-by-line: false
+output:
+  formats:
+    json:
+      path: stdout
+  show-stats: false

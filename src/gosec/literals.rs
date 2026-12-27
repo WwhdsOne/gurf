@@ -1,5 +1,6 @@
 //! G101 name-based checks only. Never put the literal or the matching name in a finding.
 mod entropy;
+mod rank;
 use super::{rule, suppressed};
 use crate::errcheck::syntax::{end_of, ident, spans, specs};
 use crate::{File, Finding};
@@ -33,8 +34,13 @@ fn string_body(token: &str) -> Option<&str> {
 
 // Go's length and truncation settings refer to bytes after unquoting.
 // Feed each escape directly into the score, without building a decoded string.
-fn measure(body: &str, raw: bool, min: usize, truncate: usize) -> Option<(f64, usize)> {
-    let mut score = entropy::Score::default();
+fn decoded(
+    body: &str,
+    raw: bool,
+    min: usize,
+    truncate: usize,
+    mut feed: impl FnMut(u8),
+) -> Option<usize> {
     let mut n = 0;
     let mut bytes = body.bytes();
     while n < truncate.max(min) {
@@ -43,7 +49,7 @@ fn measure(body: &str, raw: bool, min: usize, truncate: usize) -> Option<(f64, u
         };
         let mut add = |byte: u8| {
             if n < truncate {
-                score.push(byte);
+                feed(byte);
             }
             n += 1;
         };
@@ -84,8 +90,14 @@ fn measure(body: &str, raw: bool, min: usize, truncate: usize) -> Option<(f64, u
             }
         }
     }
-    let used = n.min(truncate);
-    (n >= min).then(|| (score.bits(used), used))
+    (n >= min).then_some(n.min(truncate))
+}
+
+fn measure(body: &str, raw: bool, min: usize, truncate: usize) -> Option<(f64, usize, f64)> {
+    let mut score = entropy::Score::default();
+    let n = decoded(body, raw, min, truncate, |b| score.push(b))?;
+    let unit = score.per_byte();
+    Some((score.bits(n), n, unit))
 }
 
 impl Policy<'_> {
@@ -99,12 +111,24 @@ impl Policy<'_> {
         if body.len() < self.minimum {
             return false;
         }
-        let Some((entropy, n)) = measure(body, token.starts_with('`'), self.minimum, self.truncate)
-        else {
+        let raw = token.starts_with('`');
+        let Some((entropy, n, unit)) = measure(body, raw, self.minimum, self.truncate) else {
             return false;
         };
-        entropy >= self.threshold
-            || (entropy >= self.threshold / 2. && entropy >= self.per_char * n as f64)
+        let passes = |bits: f64| {
+            bits >= self.threshold
+                || (bits >= self.threshold / 2. && bits >= self.per_char * n as f64)
+        };
+        // Ranking can only lower the estimate. Avoid loading the language
+        // index for literals already rejected by the structural checks.
+        if !passes(entropy) {
+            return false;
+        }
+        if self.threshold <= 0. {
+            return true;
+        }
+        let mut words = rank::Ranked::default();
+        decoded(body, raw, 0, n, |b| words.push(b, unit)).is_some() && passes(words.bits())
     }
 
     fn composite(&self, f: &File<'_>, open: usize) -> Option<usize> {
@@ -357,6 +381,20 @@ var label = "xy"
     }
 
     #[test]
+    fn ordinary_labels_use_frequency_scores_after_go_unquoting() {
+        let src = r#"package chart
+const (
+    LabelFirst = "north east"
+    LabelAlso = "\x6eorth east"
+    LabelOther = "R2/S4/P9"
+)"#;
+        let cfg = json!({"pattern":"^Label"});
+        assert_eq!(positions(src, cfg), [(5, 5)]);
+        let all = json!({"pattern":"^Label","ignore_entropy":true});
+        assert_eq!(positions(src, all), [(3, 5), (4, 5), (5, 5)]);
+    }
+
+    #[test]
     fn classes_sequences_repetitions_and_dates() {
         let src = r#"package chart
 const (
@@ -387,7 +425,7 @@ const (
     #[test]
     fn sampling_uses_constant_space_even_with_an_unbounded_truncate_option() {
         let text = "z".repeat(1 << 20);
-        let (bits, len) = measure(&text, true, 8, usize::MAX).unwrap();
+        let (bits, len, _) = measure(&text, true, 8, usize::MAX).unwrap();
         assert_eq!(len, text.len());
         assert!(bits < 26.);
         assert_eq!(

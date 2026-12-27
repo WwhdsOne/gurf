@@ -25,13 +25,13 @@ The formatters received identical temporary source trees. The sample includes `_
 
 </details>
 
-## 22,914 matching diagnostics in 2.108 s
+## 22,914 matching diagnostics in 2.198 s
 
-Gurf checked eight Go modules in **2.108 s** at the median. [golangci-lint v2.14.0](https://github.com/golangci/golangci-lint/releases/tag/v2.14.0) took **6.516 s** with [the same 31 checks](testdata/combined.yml). Gurf processed this workload at **3.09× the throughput**.
+Gurf checked eight Go modules in **2.198 s** at the median. [golangci-lint v2.14.0](https://github.com/golangci/golangci-lint/releases/tag/v2.14.0) took **6.326 s** with [the same 31 checks](testdata/combined.yml). Gurf processed this workload at **2.88× the throughput**.
 
 [All five timed runs](docs/combined-benchmark.csv) matched on linter, module-relative path, line, byte column, message and severity. We counted each occurrence, including duplicates. Gurf ran with an empty `PATH` and could read locally cached dependencies. Both tools restricted `gosec` to the unchecked-error rule `G104`.
 
-With [eight type-related checks](testdata/types.yml) enabled separately, all 3,970 diagnostics matched. They are already included in the total above. Nineteen isolated fixtures add 158 matching diagnostics. The newest examples cover [local pointer aliases](benchmarks/fixtures/ssaalias/) and [direct calls across files in a package](benchmarks/fixtures/ssacalls/). See the [comparison driver](benchmarks/README.md) and [module results](benchmarks/results.txt).
+With [eight type-related checks](testdata/types.yml) enabled separately, all 3,970 diagnostics matched. They are already included in the total above. Another 21 type and data flow fixtures match on 167 diagnostics, including [multi-level pointers and heap aliases](benchmarks/fixtures/ssaheap/) and [calls across packages](benchmarks/fixtures/ssacross/). See the [comparison driver](benchmarks/README.md) and [module results](benchmarks/results.txt).
 
 <details>
 <summary>Reproduce the 31-check benchmark</summary>
@@ -83,8 +83,9 @@ Gurf looks for `.golangci.yml`, `.golangci.yaml`, `.golangci.json` or `.golangci
 - `config audit` lists the active native checks and reports explicit settings that cannot be applied. It exits 1 for migration warnings. Keep the original CI job until you have compared the results on your project.
 - `run --strict-config` stops with exit 2 on migration warnings. A clean audit confirms that Gurf recognized the options. Individual analyzers can still produce different findings.
 - Gurf resolves declarations using the module, `go.work` members, local `replace` targets, `vendor` and cached modules. Imports use the same build tags as the main package. Use `GOWORK=off` to disable workspace discovery or set it to an absolute work file path. Gurf never downloads dependencies or launches Go. Gurf follows transitive requirements through available local manifests. Missing cache entries, deeply recursive types and dynamic dispatch can lead to missed findings.
-- Gurf implements checks for 59 of the 61 `gosec` IDs in golangci-lint v2.14.0. [Argument checks](benchmarks/fixtures/argumentpolicy/) and [message checks](benchmarks/fixtures/formatpolicy/) follow local assignments within a function. G407 and G408 remain unsupported. Keep the original security checks in CI.
-- [G101](benchmarks/fixtures/literalentropy/) estimates entropy from character classes, sequences, repetitions and dates. It omits vendor-specific patterns and dictionary matching. One [combined word](benchmarks/fixtures/literalwords/) produced an extra finding under both test configurations. JSON output redacts source lines for G101.
+- SA4017 follows direct calls within the same Go module. Analysis stops at recursive cycles, dynamic dispatch or uncertain side effects. Heap aliases need a known target after control flow merges.
+- Gurf implements checks for 60 of the 61 `gosec` IDs in golangci-lint v2.14.0. [G408](benchmarks/fixtures/callbackstate/) matched 17 diagnostics on callback writes using a local stub. G407 remains unsupported. Keep the upstream security checks in CI.
+- [G101](benchmarks/fixtures/literalrank/) combines [four English and name frequency lists](THIRD_PARTY_NOTICES.md) with capitalization, repetitions and sequences. Both [combined-word false positives](benchmarks/fixtures/literalwords/) are fixed. The scorer omits the upstream password list and vendor-specific patterns. Symbol and Unicode scores can differ. JSON output redacts source lines for G101.
 - All 61 IDs pass the same configuration checks as upstream. When the effective rule selection includes a pending check, `config audit` lists the missing IDs and `run --strict-config` exits with status 2. The [benchmark guide](benchmarks/README.md) explains the separate configuration and diagnostic tests.
 
 ```sh

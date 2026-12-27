@@ -281,8 +281,12 @@ pub(super) fn check(f: &File<'_>, out: &mut Vec<Finding>, settings: &Value) {
     let archive = enabled(settings, "G305");
     let urls = enabled(settings, "G107");
     let files = enabled(settings, "G304");
+    let callbacks = enabled(settings, "G408")
+        .then(|| f.import("golang.org/x/crypto/ssh", "ssh"))
+        .flatten();
     if http.is_none()
         && sql.is_none()
+        && callbacks.is_none()
         && ![cmd, headers, walk, archive, urls, files].contains(&true)
     {
         return;
@@ -293,6 +297,9 @@ pub(super) fn check(f: &File<'_>, out: &mut Vec<Finding>, settings: &Value) {
             out.push(f.finding(at, code, msg));
         }
     };
+    if let Some(pkg) = callbacks {
+        super::callbacks::check(&s, pkg, &mut emit)
+    }
     if urls || files {
         super::inputs::check(&s, urls, files, &mut emit)
     }

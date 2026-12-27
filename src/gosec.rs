@@ -3,6 +3,7 @@ use crate::{File, Finding};
 use serde_json::Value;
 
 mod archive;
+mod callbacks;
 mod calls;
 mod config;
 mod flow;
@@ -19,17 +20,17 @@ pub const RULES: &[&str] = &[
     "G101", "G102", "G103", "G104", "G106", "G107", "G108", "G109", "G110", "G111", "G112", "G113",
     "G114", "G115", "G116", "G117", "G118", "G119", "G120", "G121", "G122", "G123", "G124", "G201",
     "G202", "G203", "G204", "G301", "G302", "G303", "G304", "G305", "G306", "G307", "G401", "G402",
-    "G403", "G404", "G405", "G406", "G501", "G502", "G503", "G504", "G505", "G506", "G507", "G601",
-    "G602", "G701", "G702", "G703", "G704", "G705", "G706", "G707", "G708", "G709", "G710",
+    "G403", "G404", "G405", "G406", "G408", "G501", "G502", "G503", "G504", "G505", "G506", "G507",
+    "G601", "G602", "G701", "G702", "G703", "G704", "G705", "G706", "G707", "G708", "G709", "G710",
 ];
 const MASKS: &[&str] = &["G301", "G302", "G306", "G307"];
-const PENDING: &[&str] = &["G407", "G408"];
+const PENDING: &[&str] = &["G407"];
 
 pub fn severity(code: &str, message: &str) -> &'static str {
     match code {
         "G103" | "G104" | "G602" | "G706" => "low",
         "G101" | "G108" | "G109" | "G113" | "G115" | "G116" | "G119" | "G121" | "G122" | "G123"
-        | "G404" | "G701" | "G702" | "G703" | "G704" | "G707" | "G708" | "G709" => "high",
+        | "G404" | "G408" | "G701" | "G702" | "G703" | "G704" | "G707" | "G708" | "G709" => "high",
         "G402" if !matches!(message, config::PREFER | config::MAY_PREFER) => "high",
         "G118" if message != flow::CANCEL => "high",
         _ => "medium",
@@ -720,6 +721,23 @@ func F(path string) {
             out.iter().map(|d| (d.line, d.code)).collect::<Vec<_>>(),
             [(4, "G301"), (7, "G306")]
         );
+    }
+
+    #[test]
+    fn callback_state_requires_a_write_to_an_outer_binding() {
+        let src = r#"package p
+import opt "golang.org/x/crypto/ssh"
+func f(c *opt.ServerConfig, n int) {
+ update := func(){ n++ }
+ { update := func(){ n:=0; n++ }; c.PublicKeyCallback = update }
+ c.PublicKeyCallback = update
+ c.PublicKeyCallback = func(){ println(n) }
+ c.PublicKeyCallback = func(){ n++ } // #nosec G408
+}"#;
+        let cfg = json!({"includes":["G408"],"severity":"high","confidence":"high"});
+        assert!(warnings(&cfg).is_empty());
+        assert_eq!(codes(src, cfg), [(6, "G408")]);
+        assert!(codes(src, json!({"excludes":["G408"]})).is_empty());
     }
 
     #[test]

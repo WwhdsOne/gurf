@@ -215,6 +215,11 @@ struct Write {
     nested: bool,
 }
 
+// The memory version of **p is attached to the outermost star.
+fn copied_binding(f: &File<'_>, start: usize, end: usize) -> bool {
+    start < end && ident(f.text(end - 1)) && (start..end - 1).all(|i| f.text(i) == "*")
+}
+
 // A field selection keeps the containing struct in memory in Staticcheck's IR.
 // The pointer itself can still have independent SSA versions.
 fn selects_field(f: &File<'_>, reads: &[usize]) -> bool {
@@ -459,12 +464,9 @@ fn analyze<'a>(
             continue;
         }
         let multi = w.op > w.at + 1;
-        let load = rhs + 2 == w.end && f.text(rhs) == "*" && ident(f.text(rhs + 1));
-        if !multi
-            && !load
-            && !(rhs..w.end).any(|j| f.text(j) == "(")
-            && !(rhs + 1 == w.end && ident(f.text(rhs)))
-        {
+        let copy = copied_binding(f, rhs, w.end);
+        let load = copy && f.text(rhs) == "*";
+        if !multi && !copy && !(rhs..w.end).any(|j| f.text(j) == "(") {
             continue;
         }
         if multi && !(rhs..w.end).any(|j| matches!(f.text(j), "(" | "[")) {
@@ -488,7 +490,7 @@ fn analyze<'a>(
                 // A typed nil such as []byte(nil) is an IR constant.
                 continue;
             }
-            if load || rhs + 1 == w.end && ident(f.text(rhs)) {
+            if copy {
                 let defs = values().definitions(rhs);
                 if defs.is_none() && !load && constant(rhs) {
                     continue;
@@ -511,7 +513,7 @@ fn analyze<'a>(
                             if read >= 2
                                 && let Some(copy) = sites.get(&(read - 2))
                                 && copy.at == copy.var
-                                && copy.end == read + 1 + usize::from(f.text(read) == "*")
+                                && copied_binding(f, read, copy.end)
                                 && values().used(copy.var) == Some(false)
                             {
                                 continue;

@@ -240,7 +240,7 @@ impl Frame {
 fn ident(s: &str) -> bool {
     s.starts_with(|c: char| c == '_' || c.is_alphabetic())
 }
-fn assignment(s: &str) -> bool {
+pub(crate) fn assignment(s: &str) -> bool {
     matches!(
         s,
         ":=" | "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" | "&^="

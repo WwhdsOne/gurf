@@ -1,21 +1,21 @@
-use super::{File, Function, Index, Ssa, ident, spans};
+use super::{File, Function, Index, Qualified, Ssa, ident, spans};
 use crate::ineffassign::syntax::{control_body, find, statement_end};
-use std::collections::HashMap;
+use std::{collections::HashMap, rc::Rc};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Value<'s> {
-    Constant(&'s str),
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Value {
+    Constant(Rc<str>),
     Parameter(usize),
     Computed,
 }
 
-pub(super) struct Summary<'s> {
+pub(super) struct Summary {
     params: usize,
-    slots: Vec<Value<'s>>,
+    slots: Vec<Value>,
     work: bool,
 }
 
-impl Summary<'_> {
+impl Summary {
     pub(super) fn reportable(&self) -> bool {
         self.work || self.slots.contains(&Value::Computed)
     }
@@ -46,7 +46,7 @@ fn basic(name: &str) -> bool {
     )
 }
 
-fn join<'s>(a: Value<'s>, b: Value<'s>) -> Value<'s> {
+fn join(a: Value, b: Value) -> Value {
     if a == b { a } else { Value::Computed }
 }
 
@@ -54,8 +54,9 @@ struct Frame<'a, 's> {
     f: &'a File<'s>,
     graph: &'a Ssa,
     names: &'a Index<'s>,
-    summaries: &'a [Option<Summary<'s>>],
-    locals: HashMap<usize, Value<'s>>,
+    summaries: &'a [Option<Summary>],
+    imported: &'a Qualified,
+    locals: HashMap<usize, Value>,
     work: bool,
     budget: usize,
 }
@@ -66,9 +67,10 @@ pub(super) fn infer<'s, 'g>(
     f: &File<'s>,
     fun: &Function,
     names: &Index<'s>,
-    summaries: &[Option<Summary<'s>>],
+    summaries: &[Option<Summary>],
+    imported: &Qualified,
     graph: impl FnOnce() -> &'g Ssa,
-) -> Option<Summary<'s>> {
+) -> Option<Summary> {
     let result = f.pair(fun.params)? + 1;
     let count = if f.text(result) == "(" && f.pair(result)? + 1 == fun.body {
         let slots = spans(f, result, false);
@@ -99,6 +101,7 @@ pub(super) fn infer<'s, 'g>(
         graph: graph(),
         names,
         summaries,
+        imported,
         locals,
         work: false,
         budget: ((fun.end - fun.body) * 32).clamp(1024, 131072),
@@ -111,10 +114,10 @@ pub(super) fn infer<'s, 'g>(
     })
 }
 
-impl<'s> Frame<'_, 's> {
-    fn body(&mut self, mut at: usize, end: usize, count: usize) -> Option<Vec<Value<'s>>> {
+impl Frame<'_, '_> {
+    fn body(&mut self, mut at: usize, end: usize, count: usize) -> Option<Vec<Value>> {
         let f = self.f;
-        let mut slots: Option<Vec<_>> = None;
+        let mut slots: Option<Vec<Value>> = None;
         let mut blocks = vec![end];
         while at < end {
             match f.text(at) {
@@ -144,7 +147,7 @@ impl<'s> Frame<'_, 's> {
                     }
                     if let Some(earlier) = &mut slots {
                         for (old, new) in earlier.iter_mut().zip(values) {
-                            *old = join(*old, new);
+                            *old = join(old.clone(), new);
                         }
                     } else {
                         slots = Some(values);
@@ -179,7 +182,7 @@ impl<'s> Frame<'_, 's> {
         slots
     }
 
-    fn list(&mut self, mut at: usize, end: usize, depth: usize) -> Option<Vec<Value<'s>>> {
+    fn list(&mut self, mut at: usize, end: usize, depth: usize) -> Option<Vec<Value>> {
         let mut result = Vec::new();
         while at < end {
             let stop = find(self.f, at, end, &[","]);
@@ -196,26 +199,30 @@ impl<'s> Frame<'_, 's> {
         Some(result)
     }
 
-    fn read(&mut self, at: usize) -> Option<Value<'s>> {
+    fn read(&mut self, at: usize) -> Option<Value> {
         let defs = self.graph.definitions(at)?;
         self.budget = self.budget.checked_sub(defs.len())?;
         let (&first, rest) = defs.split_first()?;
-        let mut origin = *self.locals.get(&first)?;
+        let mut origin = self.locals.get(&first)?.clone();
         for def in rest {
-            origin = join(origin, *self.locals.get(def)?);
+            origin = join(origin, self.locals.get(def)?.clone());
         }
         Some(origin)
     }
 
     // Calls never recurse into another function here. Substitute its formal
     // parameters with actual values in the original result-slot order.
-    fn call(&mut self, at: usize, close: usize, depth: usize) -> Option<Vec<Value<'s>>> {
-        let id = (*self.names.get(self.f.text(at))?)?;
-        let summary = self.summaries.get(id)?.as_ref()?;
+    fn call(&mut self, at: usize, open: usize, depth: usize) -> Option<Vec<Value>> {
+        let summary = if open == at + 1 {
+            let id = (*self.names.get(self.f.text(at))?)?;
+            self.summaries.get(id)?.as_ref()?
+        } else {
+            self.imported.get(&at)?.as_ref()
+        };
         if !summary.reportable() || self.graph.definitions(at).is_some() {
             return None;
         }
-        let args = self.list(at + 2, close, depth + 1)?;
+        let args = self.list(open + 1, self.f.pair(open)?, depth + 1)?;
         if args.len() != summary.params {
             return None;
         }
@@ -224,16 +231,16 @@ impl<'s> Frame<'_, 's> {
         summary
             .slots
             .iter()
-            .map(|&slot| match slot {
-                Value::Parameter(index) => args.get(index).copied(),
-                other => Some(other),
+            .map(|slot| match slot {
+                Value::Parameter(index) => args.get(*index).cloned(),
+                other => Some(other.clone()),
             })
             .collect()
     }
 
     // Scalar operators preserve absence of side effects. Other syntax
     // (addresses, receives, selectors, closures, indirect calls) is unknown.
-    fn expression(&mut self, start: usize, end: usize, depth: usize) -> Option<Vec<Value<'s>>> {
+    fn expression(&mut self, start: usize, end: usize, depth: usize) -> Option<Vec<Value>> {
         if depth > 32 || start >= end {
             return None;
         }
@@ -252,14 +259,18 @@ impl<'s> Frame<'_, 's> {
             let (term, next) = if value == "(" {
                 let close = f.pair(at)?;
                 (self.expression(at + 1, close, depth + 1)?, close + 1)
-            } else if ident(value) && f.text(at + 1) == "(" {
-                let close = f.pair(at + 1)?;
-                (self.call(at, close, depth)?, close + 1)
+            } else if ident(value) && (f.text(at + 1) == "(" || self.imported.contains_key(&at)) {
+                let open = if f.text(at + 1) == "(" {
+                    at + 1
+                } else {
+                    at + 3
+                };
+                (self.call(at, open, depth)?, f.pair(open)? + 1)
             } else if matches!(value, "true" | "false")
                 || value.starts_with(['"', '\'', '`'])
                 || value.starts_with(|c: char| c.is_ascii_digit())
             {
-                (vec![Value::Constant(value)], at + 1)
+                (vec![Value::Constant(value.into())], at + 1)
             } else if ident(value) {
                 (vec![self.read(at)?], at + 1)
             } else {
@@ -310,6 +321,65 @@ mod tests {
     use crate::ineffassign::{ssa, syntax::signature};
 
     #[test]
+    fn imported_returns_retain_their_parameter_indexes_after_substitution() {
+        use super::super::imports::{Aliases, Resolver};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("go.mod"), "module example.org/test\n\ngo 1.23\n").unwrap();
+        std::fs::create_dir(root.join("model")).unwrap();
+        std::fs::write(
+            root.join("model/f.go"),
+            "package model; func Split(a,b int)(int,int,int){return b,a+1,a}",
+        )
+        .unwrap();
+        let f = File::parse(
+            r#"package p
+import source "example.org/test/model"
+func reorder(n int)(int,int,int){
+    x,y,z:=source.Split(7,n)
+    return z,y,x
+}"#,
+        )
+        .unwrap();
+        let at = f.tokens.iter().position(|t| t.text == "func").unwrap();
+        let sig = signature(&f, at).unwrap();
+        let fun = Function {
+            file: 0,
+            params: sig.params,
+            body: sig.body,
+            end: f.pair(sig.body).unwrap(),
+        };
+        let call = (fun.body + 1..fun.end)
+            .find(|&i| f.text(i) == "source")
+            .unwrap();
+        let resolver = Resolver::new(Some(root));
+        let aliases = Aliases::default();
+        let imported = aliases.lookup(&resolver, &f, call).unwrap();
+        assert!(Rc::ptr_eq(
+            &imported,
+            &aliases.lookup(&resolver, &f, call).unwrap()
+        ));
+        let graph = ssa(&f);
+        let result = infer(
+            &f,
+            &fun,
+            &Index::new(),
+            &[],
+            &Qualified::from([(call, imported)]),
+            || &graph,
+        )
+        .unwrap();
+        assert_eq!(
+            result.slots,
+            [
+                Value::Constant("7".into()),
+                Value::Computed,
+                Value::Parameter(0)
+            ]
+        );
+    }
+
+    #[test]
     fn substitute_each_slot_through_a_reordered_tuple_and_cfg_join() {
         let f = File::parse(
             r#"package p
@@ -336,7 +406,8 @@ func result(z int) (int,int,int) {return swap(7,z)}"#,
                 body: sig.body,
                 end: f.pair(sig.body).unwrap(),
             };
-            let summary = infer(&f, &fun, &names, &summaries, || &graph).unwrap();
+            let summary =
+                infer(&f, &fun, &names, &summaries, &Qualified::new(), || &graph).unwrap();
             names.insert(f.text(i + 1), Some(summaries.len()));
             summaries.push(Some(summary));
         }
@@ -351,7 +422,7 @@ func result(z int) (int,int,int) {return swap(7,z)}"#,
         );
         assert_eq!(
             summaries[2].as_ref().unwrap().slots,
-            [Computed, Computed, Constant("7")]
+            [Computed, Computed, Constant("7".into())]
         );
     }
 }

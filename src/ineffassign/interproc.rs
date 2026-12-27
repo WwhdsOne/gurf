@@ -1,4 +1,4 @@
-//! Same-package summaries of direct Go calls, consumed by SA4017.
+//! Same-module summaries of direct Go calls, consumed by SA4017.
 //! Only scalar parameters, local SSA writes and statically resolved calls
 //! participate. A missing summary never establishes absence of side effects.
 use super::{
@@ -10,12 +10,16 @@ use std::{
     cell::OnceCell,
     collections::{HashMap, HashSet},
     path::Path,
+    rc::Rc,
 };
 
+mod imports;
 mod summary;
 #[cfg(test)]
 mod tests;
+use imports::Resolver;
 use summary::Summary;
+type Qualified = HashMap<usize, Rc<Summary>>;
 
 type Files<'a, 's> = &'a [(&'a Path, File<'s>)];
 type Index<'s> = HashMap<&'s str, Option<usize>>;
@@ -25,6 +29,44 @@ struct Function {
     params: usize,
     body: usize,
     end: usize,
+}
+
+fn declarations<'s>(files: Files<'_, 's>, indexes: &[usize]) -> (Index<'s>, Vec<Function>) {
+    let mut names = Index::new();
+    let mut functions = Vec::new();
+    for &file in indexes {
+        let f = &files[file].1;
+        let mut i = 0;
+        while i < f.tokens.len() {
+            if f.text(i) == "func"
+                && ident(f.text(i + 1))
+                && f.text(i + 2) == "("
+                && let Some(sig) = signature(f, i)
+                && sig.body > f.pair(sig.params).unwrap() + 1
+            {
+                names
+                    .entry(f.text(i + 1))
+                    .and_modify(|id| *id = None)
+                    .or_insert(Some(functions.len()));
+                functions.push(Function {
+                    file,
+                    params: sig.params,
+                    body: sig.body,
+                    end: f.pair(sig.body).unwrap(),
+                });
+            }
+            i = f.pair(i).filter(|&end| end > i).unwrap_or(i) + 1;
+        }
+    }
+    (names, functions)
+}
+
+fn qualified(f: &File<'_>, i: usize) -> bool {
+    f.text(i + 1) == "."
+        && f.text(i + 3) == "("
+        && f.text(i + 2).starts_with(char::is_uppercase)
+        && ident(f.text(i))
+        && f.text(i - 1) != "."
 }
 
 pub(crate) fn check(files: Files<'_, '_>, out: &mut [Vec<Finding>]) {
@@ -39,35 +81,11 @@ pub(crate) fn check(files: Files<'_, '_>, out: &mut [Vec<Finding>]) {
     }
     let graphs: Vec<_> = (0..files.len()).map(|_| OnceCell::new()).collect();
     for indexes in packages.values() {
-        let mut names = Index::new();
-        let mut functions = Vec::new();
-        for &file in indexes {
-            let f = &files[file].1;
-            let mut i = 0;
-            while i < f.tokens.len() {
-                if f.text(i) == "func"
-                    && ident(f.text(i + 1))
-                    && f.text(i + 2) == "("
-                    && let Some(sig) = signature(f, i)
-                    && sig.body > f.pair(sig.params).unwrap() + 1
-                {
-                    names
-                        .entry(f.text(i + 1))
-                        .and_modify(|id| *id = None)
-                        .or_insert(Some(functions.len()));
-                    functions.push(Function {
-                        file,
-                        params: sig.params,
-                        body: sig.body,
-                        end: f.pair(sig.body).unwrap(),
-                    });
-                }
-                i = f.pair(i).filter(|&end| end > i).unwrap_or(i) + 1;
-            }
-        }
-        if names.is_empty() {
-            continue;
-        }
+        let (names, functions) = declarations(files, indexes);
+        let imports = Resolver::new(files[indexes[0]].0.parent());
+        let aliases: Vec<_> = (0..files.len())
+            .map(|_| imports::Aliases::default())
+            .collect();
         let mut sites = Vec::new();
         for &file in indexes {
             let (path, f) = &files[file];
@@ -103,10 +121,17 @@ pub(crate) fn check(files: Files<'_, '_>, out: &mut [Vec<Finding>]) {
                     i = sig.body + 1;
                     continue;
                 }
-                if f.text(i + 1) == "("
-                    && let Some(&Some(id)) = names.get(f.text(i))
+                let local = (f.text(i + 1) == "(" && f.text(i - 1) != ".")
+                    .then(|| names.get(f.text(i)).copied().flatten())
+                    .flatten();
+                let external = qualified(f, i);
+                if (local.is_some() || external)
                     && let Some(&(open, _)) = bodies.last()
-                    && discarded(f, open, i)
+                    && discarded(f, open, i, if external { i + 3 } else { i + 1 })
+                    && (!external
+                        || aliases[file]
+                            .lookup(&imports, f, i)
+                            .is_some_and(|s| s.reportable()))
                 {
                     let Some(left) = budget.checked_sub(i - open) else {
                         break;
@@ -115,7 +140,11 @@ pub(crate) fn check(files: Files<'_, '_>, out: &mut [Vec<Finding>]) {
                     if binding(f, f.text(i), i).is_none()
                         && graphs[file].get_or_init(|| ssa(f)).definitions(i).is_none()
                     {
-                        sites.push((file, i, id));
+                        if let Some(id) = local {
+                            sites.push((file, i, id));
+                        } else {
+                            out[file].push(finding(f, i, i + 2));
+                        }
                     }
                 }
                 i += 1;
@@ -124,26 +153,38 @@ pub(crate) fn check(files: Files<'_, '_>, out: &mut [Vec<Finding>]) {
         if sites.is_empty() {
             continue;
         }
-        let summaries = solve(files, &functions, &names, &graphs, &sites);
+        let summaries = solve(
+            files,
+            &functions,
+            &names,
+            &graphs,
+            sites.iter().map(|s| s.2),
+            &imports,
+            &aliases,
+        );
         for (file, at, id) in sites {
             if summaries[id].as_ref().is_some_and(Summary::reportable) {
                 let f = &files[file].1;
-                out[file].push(f.finding(
-                    at,
-                    "SA4017",
-                    format!(
-                        "{} doesn't have side effects and its return value is ignored",
-                        f.text(at)
-                    ),
-                ));
+                out[file].push(finding(f, at, at));
             }
         }
     }
 }
 
-fn discarded(f: &File<'_>, open: usize, i: usize) -> bool {
+fn finding(f: &File<'_>, at: usize, name: usize) -> Finding {
+    f.finding(
+        at,
+        "SA4017",
+        format!(
+            "{} doesn't have side effects and its return value is ignored",
+            f.text(name)
+        ),
+    )
+}
+
+fn discarded(f: &File<'_>, open: usize, i: usize, args: usize) -> bool {
     let prev = f.text(i - 1);
-    let close = f.pair(i + 1).unwrap();
+    let close = f.pair(args).unwrap();
     // A singleton composite literal, e.g. []int{f(n)}, also has braces
     // around a call. Require a statement boundary for ambiguous inner blocks.
     if (prev == "{" && i - 1 != open && f.text(close + 1) == "}")
@@ -171,12 +212,15 @@ fn solve<'s>(
     functions: &[Function],
     names: &Index<'s>,
     graphs: &[OnceCell<Ssa>],
-    sites: &[(usize, usize, usize)],
-) -> Vec<Option<Summary<'s>>> {
+    roots: impl Iterator<Item = usize>,
+    imports: &Resolver,
+    aliases: &[imports::Aliases<'s>],
+) -> Vec<Option<Summary>> {
     let mut callers = vec![Vec::new(); functions.len()];
     let mut remaining = vec![None; functions.len()];
     let mut ready = Vec::new();
-    let mut pending: Vec<_> = sites.iter().map(|s| s.2).collect();
+    let mut pending: Vec<_> = roots.collect();
+    let mut external = vec![Qualified::new(); files.len()];
     while let Some(id) = pending.pop() {
         if remaining[id].is_some() {
             continue;
@@ -185,7 +229,13 @@ fn solve<'s>(
         let f = &files[fun.file].1;
         let mut deps = HashSet::new();
         for i in fun.body + 1..fun.end {
+            if qualified(f, i)
+                && let Some(summary) = aliases[fun.file].lookup(imports, f, i)
+            {
+                external[fun.file].insert(i, summary);
+            }
             if f.text(i + 1) == "("
+                && f.text(i - 1) != "."
                 && let Some(&Some(to)) = names.get(f.text(i))
                 && deps.insert(to)
             {
@@ -202,7 +252,7 @@ fn solve<'s>(
     while let Some(id) = ready.pop() {
         let fun = &functions[id];
         let f = &files[fun.file].1;
-        summaries[id] = summary::infer(f, fun, names, &summaries, || {
+        summaries[id] = summary::infer(f, fun, names, &summaries, &external[fun.file], || {
             graphs[fun.file].get_or_init(|| ssa(f))
         });
         for &parent in &callers[id] {

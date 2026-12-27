@@ -245,33 +245,6 @@ fn fixture(name: &str, expected: usize) -> io::Result<()> {
     fixture_in(name, expected, "off", ".golangci.yml")
 }
 
-// Keep the word-list discrepancy visible alongside the exact-match fixtures.
-fn compare_literal_words() -> io::Result<()> {
-    let dir = Path::new("fixtures/literalwords").canonicalize()?;
-    for config in [".golangci.yml", "short.yml"] {
-        let run = |native| diagnostics(native, &dir, &dir.join(config), true, Path::new("off"));
-        let reference = run(false)?;
-        let actual = run(true)?;
-        let counts = Counts::compare("gosec", &reference, &actual);
-        assert!(reference.rows.is_empty());
-        assert!(actual.rows.values().sum::<usize>() <= 1);
-        assert!(
-            actual
-                .rows
-                .keys()
-                .all(|k| k.0 == "gosec" && k.4.starts_with("G101:"))
-        );
-        println!(
-            "fixtures/literalwords ({config}) gosec G101: reference {}, native {}, missing {}, added {}",
-            counts.reference,
-            counts.native,
-            counts.reference - counts.matched,
-            counts.native - counts.matched
-        );
-    }
-    Ok(())
-}
-
 fn fixture_in(name: &str, expected: usize, workspace: &str, config: &str) -> io::Result<()> {
     let dir = Path::new("fixtures").join(name).canonicalize()?;
     let work = if workspace == "off" {
@@ -592,7 +565,13 @@ fn main() -> io::Result<()> {
     fixture_in("formatpolicy", 10, "off", "high.yml")?;
     fixture("literalentropy", 14)?;
     fixture_in("literalentropy", 15, "off", "short.yml")?;
-    compare_literal_words()?;
+    fixture("literalwords", 0)?;
+    fixture_in("literalwords", 0, "off", "short.yml")?;
+    fixture("literalrank", 6)?;
+    fixture_in("literalrank", 15, "off", "short.yml")?;
+    fixture("ssacross", 3)?;
+    fixture("ssaheap", 6)?;
+    fixture("callbackstate", 17)?;
     for (path, checks) in selected {
         compare_modules(path, checks, diff)?;
     }

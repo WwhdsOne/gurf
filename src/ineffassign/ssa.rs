@@ -15,13 +15,13 @@ pub(crate) struct Ssa {
     used: HashMap<usize, bool>,
 }
 
-enum Op {
+pub(super) enum Op {
     Read(Option<usize>), // None for implicit consumption by a bare return
     Write(usize),
 }
 
 #[derive(Default)]
-pub(super) struct Trace(Vec<(usize, usize, Op)>);
+pub(super) struct Trace(pub(super) Vec<(usize, usize, Op)>);
 
 impl Trace {
     pub fn new(parameters: impl Iterator<Item = usize>) -> Self {
@@ -52,7 +52,13 @@ impl Ssa {
         self.used.get(&lhs).copied()
     }
 
-    pub(super) fn extend(&mut self, trace: Trace, flow: &Flow, escaped: &HashSet<usize>) {
+    pub(super) fn extend(
+        &mut self,
+        trace: &Trace,
+        flow: &Flow,
+        escaped: &HashSet<usize>,
+        mut unknown: HashSet<usize>,
+    ) {
         let (reachable, incoming) = flow.incoming();
         let mut last = HashMap::new();
         let mut entries = Vec::new();
@@ -86,7 +92,6 @@ impl Ssa {
             last,
             cache: HashMap::new(),
         };
-        let mut unknown = HashSet::new();
         for (block, var, at) in entries {
             let Some(value) = solver.resolve(block, var, self) else {
                 unknown.insert(var);
@@ -99,12 +104,12 @@ impl Ssa {
         // Never infer a dead store just because one of its reads was too
         // expensive to resolve or lacked a known definition along a path.
         if !unknown.is_empty() {
-            for (_, var, op) in trace.0 {
+            for (_, var, op) in &trace.0 {
                 if let Op::Write(lhs) = op
-                    && unknown.contains(&var)
-                    && self.used.get(&lhs) == Some(&false)
+                    && unknown.contains(var)
+                    && self.used.get(lhs) == Some(&false)
                 {
-                    self.used.remove(&lhs);
+                    self.used.remove(lhs);
                 }
             }
         }
