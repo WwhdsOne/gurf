@@ -1,0 +1,28 @@
+version: "2"
+run:
+  relative-path-mode: gomod
+  concurrency: 5
+linters:
+  default: standard
+  enable:
+    - revive
+    - gocritic
+    - musttag
+    - tagliatelle
+    - cyclop
+    - nakedret
+    - dogsled
+    - goconst
+    - gocyclo
+    - whitespace
+formatters:
+  enable: [goimports, gofumpt]
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  uniq-by-line: false
+output:
+  formats:
+    json:
+      path: stdout
+  show-stats: false

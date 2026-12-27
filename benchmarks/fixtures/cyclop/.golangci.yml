@@ -1,0 +1,17 @@
+version: "2"
+linters:
+  default: none
+  enable: [cyclop]
+  settings:
+    cyclop:
+      max-complexity: 4
+      package-average: 3.5
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  uniq-by-line: false
+output:
+  formats:
+    json:
+      path: stdout
+  show-stats: false

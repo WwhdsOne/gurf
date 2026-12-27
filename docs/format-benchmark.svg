@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 192" width="900" height="192" role="img" aria-labelledby="title desc">
+  <title id="title">Gurf and gofmt on 3,066 Go files</title>
+  <desc id="desc">Median elapsed time for a read-only formatting check. Gurf took 243 milliseconds and gofmt took 473 milliseconds. Both found the same 72 files.</desc>
+  <rect width="900" height="192" rx="14" fill="#101923"/>
+  <g font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace">
+    <path stroke="#2a3948" d="M240 22v122 M348 22v122 M456 22v122 M564 22v122 M672 22v122 M780 22v122"/>
+    <g font-size="15" text-anchor="middle" fill="#adbdcd">
+      <text x="240" y="168">0</text>
+      <text x="348" y="168">100</text>
+      <text x="456" y="168">200</text>
+      <text x="564" y="168">300</text>
+      <text x="672" y="168">400</text>
+      <text x="780" y="168">500 ms</text>
+    </g>
+    <g font-size="19">
+      <text x="28" y="57" fill="#f3fafb">gurf fmt --check</text>
+      <text x="28" y="121" fill="#f3fafb">gofmt -l</text>
+      <rect x="240" y="34" width="262.44" height="32" rx="4" fill="#55e3b7"/>
+      <rect x="240" y="98" width="510.84" height="32" rx="4" fill="#75b5f9"/>
+      <text x="517" y="57" fill="#77f4cc" font-weight="bold">243 ms</text>
+      <text x="766" y="121" fill="#a2ceff" font-weight="bold">473 ms</text>
+    </g>
+  </g>
+</svg>

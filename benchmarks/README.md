@@ -1,0 +1,53 @@
+# Reproduce the golangci-lint comparison
+
+The [Rust driver](src/bin/config-parity.rs) launches Gurf and golangci-lint v2.14.0 in separate processes. Gurf gets an empty `PATH`. It can read the local Go module cache. The benchmark driver and Go fixtures are outside the Gurf crate's dependency graph.
+
+The [recorded comparison](results.txt) includes 29 small modules with 151 expected issues. The driver also checks acceptance or rejection of 11 configurations. Two additional runs use the eight module roots from the [main README](../README.md).
+
+- `--eight` uses [eight.yml](fixtures/eight.yml). The tools matched on all 1,766 diagnostics.
+- `--combined` uses [combined.yml](../testdata/combined.yml). The tools matched on all 22,914 diagnostics. This includes 486 from `nolintlint`, compared with 3 in the smaller run. Which directives count as unused depends on the other enabled linters. The only gosec rule in this run is G104.
+
+## Prepare the inputs
+
+Use Rust, Go 1.27.5 and golangci-lint v2.14.0. Run these commands from the repository root. The checkout step needs network access and an empty `benchmarks/repos` directory. For existing checkouts at the same revisions, set `GURF_BENCH_REPOS` to their absolute parent directory and skip the checkout step.
+
+```sh
+cargo build --locked --release
+cargo test --locked --manifest-path benchmarks/Cargo.toml
+export GURF_BENCH_REPOS="$PWD/benchmarks/repos"
+mkdir -p "$GURF_BENCH_REPOS"
+while read -r rev name url
+do
+  git init -q "$GURF_BENCH_REPOS/$name" &&
+    git -C "$GURF_BENCH_REPOS/$name" fetch --depth 1 "$url" "$rev" &&
+    git -C "$GURF_BENCH_REPOS/$name" checkout -q --detach FETCH_HEAD || exit 1
+done < benchmarks/revisions.txt
+```
+
+To cache dependencies, allow the Go toolchain to download modules. The Recipes checkout supplies a configuration file only. The go-zero repository supplies two module roots.
+
+```sh
+for dir in gin gorm fiber go-zero go-zero/tools/goctl gin-vue-admin/server go-admin go-zero-looklook
+do
+  (cd "$GURF_BENCH_REPOS/$dir" &&
+    GOWORK=off CGO_ENABLED=0 go list -mod=readonly -deps -test ./... >/dev/null) || exit 1
+done
+```
+
+## Compare
+
+```sh
+cargo run --locked --quiet --manifest-path benchmarks/Cargo.toml -- --eight --combined --diff
+```
+
+The driver matches each occurrence by module, linter, module-relative path, line, byte column, message and severity. The two tools can report identical positions more than once. A minus sign marks an issue reported only by golangci-lint. A plus sign marks one reported only by Gurf. Differences, failed commands, invalid reports or missing checks cause a nonzero exit.
+
+For the [timings](../docs/combined-benchmark.csv), run `--combined` once to warm up and five more times. The total sums eight process times per tool, including startup and output capture. Fixture preparation and the driver's JSON parsing are outside the timers. The reference tool uses five workers, read-only dependencies and no network access. Per-line deduplication and issue count limits are off for both tools.
+
+To include the 312 upstream schema and migration examples, download the matching upstream source and pass the path to the driver.
+
+```sh
+go mod download github.com/golangci/golangci-lint/v2@v2.14.0
+cargo run --locked --quiet --manifest-path benchmarks/Cargo.toml -- \
+  "$(go env GOMODCACHE)/github.com/golangci/golangci-lint/v2@v2.14.0"
+```

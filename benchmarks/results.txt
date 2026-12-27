@@ -1,0 +1,95 @@
+cargo run --locked --quiet --manifest-path benchmarks/Cargo.toml -- --eight --combined --diff
+
+config verify 11/11 matched
+fixtures/config 3/3 matched including severity and text
+fixtures/expanded 5/5 matched including severity and text
+fixtures/vet 10/10 matched including severity and text
+fixtures/revive 11/11 matched including severity and text
+fixtures/errcheck 8/8 matched including severity and text
+fixtures/staticcheck 5/5 matched including severity and text
+fixtures/unused 8/8 matched including severity and text
+fixtures/ineffassign 5/5 matched including severity and text
+fixtures/options 9/9 matched including severity and text
+fixtures/cyclop 3/3 matched including severity and text
+fixtures/nakedret 4/4 matched including severity and text
+fixtures/whitespace 5/5 matched including severity and text
+fixtures/dogsled 2/2 matched including severity and text
+fixtures/gocyclo 2/2 matched including severity and text
+fixtures/goconst 7/7 matched including severity and text
+fixtures/bodyclose 3/3 matched including severity and text
+fixtures/prealloc 3/3 matched including severity and text
+fixtures/unparam 5/5 matched including severity and text
+fixtures/unconvert 7/7 matched including severity and text
+fixtures/misspell 7/7 matched including severity and text
+fixtures/gosec 11/11 matched including severity and text
+fixtures/gocognit 2/2 matched including severity and text
+fixtures/funlen 2/2 matched including severity and text
+fixtures/nestif 2/2 matched including severity and text
+fixtures/dupl 2/2 matched including severity and text
+fixtures/nolintlint 10/10 matched including severity and text
+fixtures/errorlint 5/5 matched including severity and text
+fixtures/exhaustive 3/3 matched including severity and text
+fixtures/interfacebloat 2/2 matched including severity and text
+
+fixtures/eight.yml
+module/check          golangci   gurf  exact missing  added    go-ms  gurf-ms
+gin                         75     75     75       0      0      442       60
+gorm                       285    285    285       0      0      301       33
+fiber                      645    645    645       0      0      875      446
+go-zero                    243    243    243       0      0     1205      142
+go-zero/tools/goctl        219    219    219       0      0     1051      105
+gin-vue-admin/server       190    190    190       0      0     1456       80
+go-admin                    45     45     45       0      0      922       44
+go-zero-looklook            64     64     64       0      0      837       35
+dupl                       121    121    121       0      0
+errorlint                   89     89     89       0      0
+exhaustive                 185    185    185       0      0
+funlen                     893    893    893       0      0
+gocognit                   219    219    219       0      0
+interfacebloat              32     32     32       0      0
+nestif                     224    224    224       0      0
+nolintlint                   3      3      3       0      0
+total                     1766   1766   1766       0      0     7092      948
+
+../testdata/combined.yml
+module/check          golangci   gurf  exact missing  added    go-ms  gurf-ms
+gin                        627    627    627       0      0      624      184
+gorm                      1619   1619   1619       0      0      533       81
+fiber                     7472   7472   7472       0      0     1005      916
+go-zero                   4004   4004   4004       0      0     1135      341
+go-zero/tools/goctl       2693   2693   2693       0      0     1052      229
+gin-vue-admin/server      3333   3333   3333       0      0     1179      302
+go-admin                  1828   1828   1828       0      0     1123      169
+go-zero-looklook          1338   1338   1338       0      0     1090      103
+bodyclose                 2362   2362   2362       0      0
+cyclop                     713    713    713       0      0
+dogsled                     17     17     17       0      0
+dupl                       121    121    121       0      0
+errcheck                  1086   1086   1086       0      0
+errorlint                   89     89     89       0      0
+exhaustive                 185    185    185       0      0
+funlen                     893    893    893       0      0
+gocognit                   219    219    219       0      0
+goconst                   4787   4787   4787       0      0
+gocritic                   786    786    786       0      0
+gocyclo                     61     61     61       0      0
+gofumpt                    627    627    627       0      0
+goimports                  221    221    221       0      0
+gosec                      758    758    758       0      0
+govet                      105    105    105       0      0
+ineffassign                 29     29     29       0      0
+interfacebloat              32     32     32       0      0
+misspell                     3      3      3       0      0
+musttag                     30     30     30       0      0
+nakedret                    77     77     77       0      0
+nestif                     224    224    224       0      0
+nolintlint                 486    486    486       0      0
+prealloc                   150    150    150       0      0
+revive                    6238   6238   6238       0      0
+staticcheck               1536   1536   1536       0      0
+tagliatelle                671    671    671       0      0
+unconvert                    4      4      4       0      0
+unparam                     58     58     58       0      0
+unused                      36     36     36       0      0
+whitespace                 310    310    310       0      0
+total                    22914  22914  22914       0      0     7745     2329

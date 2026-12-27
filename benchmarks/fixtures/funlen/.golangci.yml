@@ -1,0 +1,18 @@
+version: "2"
+linters:
+  default: none
+  enable: [funlen]
+  settings:
+    funlen:
+      lines: 4
+      statements: 3
+      ignore-comments: false
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  uniq-by-line: false
+output:
+  formats:
+    json:
+      path: stdout
+  show-stats: false

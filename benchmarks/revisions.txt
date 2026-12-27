@@ -1,0 +1,8 @@
+7af275fb055d313c5a93df376c1cc71c7ca0602b fiber https://github.com/gofiber/fiber.git
+27797b1555615c36e807deaa7fe0b8623475c425 gin https://github.com/gin-gonic/gin.git
+882042d0de697161a87a277a31346b9ee304ba21 gin-vue-admin https://github.com/flipped-aurora/gin-vue-admin.git
+78cf9feea9b54c2be277d0528933d296fe8e6b5d go-admin https://github.com/go-admin-team/go-admin.git
+fb4b5a391509116c62f17dff7b1883ee4192bc79 go-zero https://github.com/zeromicro/go-zero.git
+53b255bfdfb7e33ab120b1e4136504d43af39b70 go-zero-looklook https://github.com/Mikaelemmmm/go-zero-looklook.git
+ead4e04ba7c6a49654649131e587133b1d9f3eca gorm https://github.com/go-gorm/gorm.git
+5ea59c270ad1448e169dbbd211d2fcdb371e54b5 recipes https://github.com/gofiber/recipes.git

@@ -1,0 +1,23 @@
+version: "2"
+linters:
+  default: none
+  enable: [unused, ineffassign]
+  settings:
+    unused:
+      parameters-are-used: false
+      local-variables-are-used: false
+      post-statements-are-reads: false
+      field-writes-are-uses: false
+      exported-fields-are-used: false
+      generated-is-used: false
+    ineffassign:
+      check-escaping-errors: true
+issues:
+  uniq-by-line: false
+  max-issues-per-linter: 0
+  max-same-issues: 0
+output:
+  formats:
+    json:
+      path: stdout
+  show-stats: false

@@ -1,0 +1,605 @@
+# Go 1.27.5 public API (go.dev/src/api/go1*.txt), portable declarations and syscall.Kill on Unix.
+# Each line contains result types followed by symbols. @ fields/vars, ^ embedded fields.
+# Only errors and the types needed to follow their constructors/receivers are indexed.
+*archive/tar.Header,error (*archive/tar.Reader).Next archive/tar.FileInfoHeader
+*archive/tar.Reader archive/tar.NewReader
+*archive/tar.Writer archive/tar.NewWriter
+*archive/zip.FileHeader,error archive/zip.FileInfoHeader
+*archive/zip.ReadCloser,error archive/zip.OpenReader
+*archive/zip.Reader,error archive/zip.NewReader
+*archive/zip.Writer archive/zip.NewWriter
+*bufio.ReadWriter bufio.NewReadWriter
+*bufio.Reader @net/textproto.Reader.R ^bufio.ReadWriter.Reader bufio.NewReader bufio.NewReaderSize
+*bufio.Scanner bufio.NewScanner
+*bufio.Writer @net/textproto.Writer.W ^bufio.ReadWriter.Writer bufio.NewWriter bufio.NewWriterSize
+*bytes.Buffer @net/http/httptest.ResponseRecorder.Body bytes.NewBuffer bytes.NewBufferString
+*bytes.Reader bytes.NewReader
+*compress/flate.Writer,error compress/flate.NewWriter compress/flate.NewWriterDict
+*compress/gzip.Reader,error compress/gzip.NewReader
+*compress/gzip.Writer compress/gzip.NewWriter
+*compress/gzip.Writer,error compress/gzip.NewWriterLevel
+*compress/zlib.Writer compress/zlib.NewWriter
+*compress/zlib.Writer,error compress/zlib.NewWriterLevel compress/zlib.NewWriterLevelDict
+*crypto/ecdh.PrivateKey,error (*crypto/ecdsa.PrivateKey).ECDH (crypto/ecdh.Curve).GenerateKey (crypto/ecdh.Curve).NewPrivateKey
+*crypto/ecdh.PublicKey (*crypto/ecdh.PrivateKey).PublicKey (crypto/ecdh.KeyExchanger).PublicKey
+*crypto/ecdh.PublicKey,error (*crypto/ecdsa.PublicKey).ECDH (crypto/ecdh.Curve).NewPublicKey
+*crypto/ecdsa.PrivateKey,error crypto/ecdsa.GenerateKey crypto/ecdsa.ParseRawPrivateKey crypto/x509.ParseECPrivateKey
+*crypto/ecdsa.PublicKey,error crypto/ecdsa.ParseUncompressedPublicKey
+*crypto/elliptic.CurveParams (*crypto/elliptic.CurveParams).Params (crypto/ecdsa.PrivateKey).Params (crypto/ecdsa.PublicKey).Params (crypto/elliptic.Curve).Params
+*crypto/hpke.Recipient,error crypto/hpke.NewRecipient
+*crypto/mldsa.PrivateKey,error crypto/mldsa.GenerateKey crypto/mldsa.NewPrivateKey
+*crypto/mldsa.PublicKey,error crypto/mldsa.NewPublicKey
+*crypto/mlkem.DecapsulationKey1024,error crypto/mlkem.GenerateKey1024 crypto/mlkem.NewDecapsulationKey1024
+*crypto/mlkem.DecapsulationKey768,error crypto/mlkem.GenerateKey768 crypto/mlkem.NewDecapsulationKey768
+*crypto/mlkem.EncapsulationKey1024,error crypto/mlkem.NewEncapsulationKey1024
+*crypto/mlkem.EncapsulationKey768,error crypto/mlkem.NewEncapsulationKey768
+*crypto/rc4.Cipher,error crypto/rc4.NewCipher
+*crypto/rsa.PrivateKey,error crypto/rsa.GenerateKey crypto/rsa.GenerateMultiPrimeKey crypto/x509.ParsePKCS1PrivateKey
+*crypto/rsa.PublicKey,error crypto/x509.ParsePKCS1PublicKey
+*crypto/sha3.SHA3 crypto/sha3.New224 crypto/sha3.New256 crypto/sha3.New384 crypto/sha3.New512
+*crypto/sha3.SHAKE crypto/sha3.NewCSHAKE128 crypto/sha3.NewCSHAKE256 crypto/sha3.NewSHAKE128 crypto/sha3.NewSHAKE256
+*crypto/tls.ClientSessionState,bool (crypto/tls.ClientSessionCache).Get
+*crypto/tls.ClientSessionState,error crypto/tls.NewResumptionState
+*crypto/tls.Config (*crypto/tls.Config).Clone @crypto/tls.Dialer.Config @crypto/tls.QUICConfig.TLSConfig @net/http.Server.TLSConfig @net/http.Transport.TLSClientConfig @net/http/httptest.Server.TLS
+*crypto/tls.Conn crypto/tls.Client crypto/tls.Server
+*crypto/tls.Conn,error crypto/tls.Dial crypto/tls.DialWithDialer
+*crypto/tls.ConnectionState @net/http.Request.TLS @net/http.Response.TLS
+*crypto/tls.QUICConn crypto/tls.QUICClient crypto/tls.QUICServer
+*crypto/tls.SessionState @crypto/tls.QUICEvent.SessionState
+*crypto/tls.SessionState,error (*crypto/tls.Config).DecryptTicket crypto/tls.ParseSessionState
+*crypto/x509.CertPool,error crypto/x509.SystemCertPool
+*crypto/x509.Certificate (*net/http/httptest.Server).Certificate @crypto/tls.Certificate.Leaf @crypto/x509.CertificateInvalidError.Cert @crypto/x509.HostnameError.Certificate @crypto/x509.UnknownAuthorityError.Cert
+*crypto/x509.Certificate,error crypto/x509.ParseCertificate
+*crypto/x509.CertificateRequest,error crypto/x509.ParseCertificateRequest
+*crypto/x509.RevocationList,error crypto/x509.ParseRevocationList
+*crypto/x509/pkix.CertificateList,error crypto/x509.ParseCRL crypto/x509.ParseDERCRL
+*database/sql.Conn,error (*database/sql.DB).Conn
+*database/sql.DB database/sql.OpenDB
+*database/sql.DB,error database/sql.Open
+*database/sql.Row (*database/sql.Conn).QueryRowContext (*database/sql.DB).QueryRow (*database/sql.DB).QueryRowContext (*database/sql.Stmt).QueryRow (*database/sql.Stmt).QueryRowContext (*database/sql.Tx).QueryRow (*database/sql.Tx).QueryRowContext
+*database/sql.Rows,error (*database/sql.Conn).QueryContext (*database/sql.DB).Query (*database/sql.DB).QueryContext (*database/sql.Stmt).Query (*database/sql.Stmt).QueryContext (*database/sql.Tx).Query (*database/sql.Tx).QueryContext
+*database/sql.Stmt (*database/sql.Tx).Stmt (*database/sql.Tx).StmtContext
+*database/sql.Stmt,error (*database/sql.Conn).PrepareContext (*database/sql.DB).Prepare (*database/sql.DB).PrepareContext (*database/sql.Tx).Prepare (*database/sql.Tx).PrepareContext
+*database/sql.Tx,error (*database/sql.Conn).BeginTx (*database/sql.DB).Begin (*database/sql.DB).BeginTx
+*debug/dwarf.Data,error (*debug/elf.File).DWARF (*debug/macho.File).DWARF (*debug/pe.File).DWARF (debug/macho.FatArch).DWARF debug/dwarf.New
+*debug/dwarf.Entry,error (*debug/dwarf.Reader).Next (*debug/dwarf.Reader).SeekPC
+*debug/dwarf.LineReader,error (*debug/dwarf.Data).LineReader
+*debug/dwarf.Reader (*debug/dwarf.Data).Reader
+*debug/elf.File,error debug/elf.NewFile debug/elf.Open
+*debug/elf.Section (*debug/elf.File).Section (*debug/elf.File).SectionByType
+*debug/gosym.Table,error debug/gosym.NewTable
+*debug/macho.FatFile,error debug/macho.NewFatFile debug/macho.OpenFat
+*debug/macho.File ^debug/macho.FatArch.File
+*debug/macho.File,error debug/macho.NewFile debug/macho.Open
+*debug/macho.Section (*debug/macho.File).Section (debug/macho.FatArch).Section
+*debug/macho.Segment (*debug/macho.File).Segment (debug/macho.FatArch).Segment
+*debug/pe.COFFSymbolAuxFormat5,error (*debug/pe.File).COFFSymbolReadSectionDefAux
+*debug/pe.File,error debug/pe.NewFile debug/pe.Open
+*debug/pe.Section (*debug/pe.File).Section
+*debug/plan9obj.File,error debug/plan9obj.NewFile debug/plan9obj.Open
+*debug/plan9obj.Section (*debug/plan9obj.File).Section
+*encoding/base32.Encoding (encoding/base32.Encoding).WithPadding @encoding/base32.HexEncoding @encoding/base32.StdEncoding encoding/base32.NewEncoding
+*encoding/base64.Encoding (encoding/base64.Encoding).Strict (encoding/base64.Encoding).WithPadding @encoding/base64.RawStdEncoding @encoding/base64.RawURLEncoding @encoding/base64.StdEncoding @encoding/base64.URLEncoding encoding/base64.NewEncoding
+*encoding/csv.Reader encoding/csv.NewReader
+*encoding/csv.Writer encoding/csv.NewWriter
+*encoding/gob.Decoder encoding/gob.NewDecoder
+*encoding/gob.Encoder encoding/gob.NewEncoder
+*encoding/json.Decoder encoding/json.NewDecoder
+*encoding/json.Encoder encoding/json.NewEncoder
+*encoding/json/jsontext.Decoder encoding/json/jsontext.NewDecoder
+*encoding/json/jsontext.Encoder encoding/json/jsontext.NewEncoder
+*encoding/pem.Block,error crypto/x509.EncryptPEMBlock
+*encoding/xml.Decoder encoding/xml.NewDecoder encoding/xml.NewTokenDecoder
+*encoding/xml.Encoder encoding/xml.NewEncoder
+*flag.Flag (*flag.FlagSet).Lookup flag.Lookup
+*flag.FlagSet @flag.CommandLine flag.NewFlagSet
+*go/ast.File,error go/parser.ParseFile
+*go/ast.Package,error go/ast.NewPackage
+*go/build.Package,error (*go/build.Context).Import (*go/build.Context).ImportDir go/build.Import go/build.ImportDir
+*go/doc.Package,error go/doc.NewFromFiles
+*go/token.FileSet @go/types.Error.Fset go/token.NewFileSet
+*go/types.Checker go/types.NewChecker
+*go/types.Package,error (*go/types.Config).Check (go/types.Importer).Import (go/types.ImporterFrom).Import (go/types.ImporterFrom).ImportFrom
+*html/template.Template (*html/template.Template).Delims (*html/template.Template).Funcs (*html/template.Template).Lookup (*html/template.Template).New (*html/template.Template).Option html/template.Must html/template.New
+*html/template.Template,error (*html/template.Template).AddParseTree (*html/template.Template).Clone (*html/template.Template).Parse (*html/template.Template).ParseFS (*html/template.Template).ParseFiles (*html/template.Template).ParseGlob html/template.ParseFS html/template.ParseFiles
+*html/template.Template,error html/template.ParseGlob
+*image/gif.GIF,error image/gif.DecodeAll
+*index/suffixarray.Index index/suffixarray.New
+*io.OffsetWriter io.NewOffsetWriter
+*io.PipeReader,*io.PipeWriter io.Pipe
+*io.SectionReader io.NewSectionReader
+*log.Logger @net/http.Server.ErrorLog @net/http/cgi.Handler.Logger @net/http/httputil.ReverseProxy.ErrorLog log.Default log.New log/slog.NewLogLogger
+*log/slog.JSONHandler log/slog.NewJSONHandler
+*log/slog.Logger (*log/slog.Logger).With (*log/slog.Logger).WithGroup log/slog.Default log/slog.New log/slog.With
+*log/slog.MultiHandler log/slog.NewMultiHandler
+*log/slog.TextHandler log/slog.NewTextHandler
+*math/big.Float (*math/big.Float).Abs (*math/big.Float).Add (*math/big.Float).Copy (*math/big.Float).Mul (*math/big.Float).Neg (*math/big.Float).Quo (*math/big.Float).Set (*math/big.Float).SetFloat64
+*math/big.Float (*math/big.Float).SetInf (*math/big.Float).SetInt (*math/big.Float).SetInt64 (*math/big.Float).SetMantExp (*math/big.Float).SetMode (*math/big.Float).SetPrec (*math/big.Float).SetRat (*math/big.Float).SetUint64
+*math/big.Float (*math/big.Float).Sqrt (*math/big.Float).Sub math/big.NewFloat
+*math/big.Float,bool (*math/big.Float).SetString
+*math/big.Float,int,error (*math/big.Float).Parse math/big.ParseFloat
+*math/big.Int (*math/big.Int).Abs (*math/big.Int).Add (*math/big.Int).And (*math/big.Int).AndNot (*math/big.Int).Binomial (*math/big.Int).Div (*math/big.Int).Exp (*math/big.Int).GCD
+*math/big.Int (*math/big.Int).Lsh (*math/big.Int).Mod (*math/big.Int).ModInverse (*math/big.Int).ModSqrt (*math/big.Int).Mul (*math/big.Int).MulRange (*math/big.Int).Neg (*math/big.Int).Not
+*math/big.Int (*math/big.Int).Or (*math/big.Int).Quo (*math/big.Int).Rand (*math/big.Int).Rem (*math/big.Int).Rsh (*math/big.Int).Set (*math/big.Int).SetBit (*math/big.Int).SetBits
+*math/big.Int (*math/big.Int).SetBytes (*math/big.Int).SetInt64 (*math/big.Int).SetUint64 (*math/big.Int).Sqrt (*math/big.Int).Sub (*math/big.Int).Xor (*math/big.Rat).Denom (*math/big.Rat).Num
+*math/big.Int @crypto/dsa.Parameters.G @crypto/dsa.Parameters.P @crypto/dsa.Parameters.Q @crypto/dsa.PrivateKey.X @crypto/dsa.PublicKey.Y @crypto/elliptic.CurveParams.B @crypto/elliptic.CurveParams.Gx @crypto/elliptic.CurveParams.Gy
+*math/big.Int @crypto/elliptic.CurveParams.N @crypto/elliptic.CurveParams.P @crypto/rsa.CRTValue.Coeff @crypto/rsa.CRTValue.Exp @crypto/rsa.CRTValue.R @crypto/rsa.PrecomputedValues.Dp @crypto/rsa.PrecomputedValues.Dq @crypto/rsa.PrecomputedValues.Qinv
+*math/big.Int @crypto/rsa.PrivateKey.D @crypto/rsa.PublicKey.N @crypto/x509.Certificate.SerialNumber @crypto/x509.RevocationList.Number @crypto/x509.RevocationListEntry.SerialNumber @crypto/x509/pkix.RevokedCertificate.SerialNumber math/big.NewInt
+*math/big.Int,*math/big.Int (*crypto/elliptic.CurveParams).Add (*crypto/elliptic.CurveParams).Double (*crypto/elliptic.CurveParams).ScalarBaseMult (*crypto/elliptic.CurveParams).ScalarMult (*math/big.Int).DivMod (*math/big.Int).Divide (*math/big.Int).QuoRem (crypto/ecdsa.PrivateKey).Add
+*math/big.Int,*math/big.Int (crypto/ecdsa.PrivateKey).Double (crypto/ecdsa.PrivateKey).ScalarBaseMult (crypto/ecdsa.PrivateKey).ScalarMult (crypto/ecdsa.PublicKey).Add (crypto/ecdsa.PublicKey).Double (crypto/ecdsa.PublicKey).ScalarBaseMult (crypto/ecdsa.PublicKey).ScalarMult (crypto/elliptic.Curve).Add
+*math/big.Int,*math/big.Int (crypto/elliptic.Curve).Double (crypto/elliptic.Curve).ScalarBaseMult (crypto/elliptic.Curve).ScalarMult crypto/elliptic.Unmarshal crypto/elliptic.UnmarshalCompressed
+*math/big.Int,*math/big.Int,error crypto/dsa.Sign crypto/ecdsa.Sign
+*math/big.Int,bool (*math/big.Int).SetString
+*math/big.Int,error crypto/rand.Int crypto/rand.Prime
+*math/big.Int,math/big.Accuracy (*math/big.Float).Int
+*math/big.Rat (*math/big.Rat).Abs (*math/big.Rat).Add (*math/big.Rat).Inv (*math/big.Rat).Mul (*math/big.Rat).Neg (*math/big.Rat).Quo (*math/big.Rat).Set (*math/big.Rat).SetFloat64
+*math/big.Rat (*math/big.Rat).SetFrac (*math/big.Rat).SetFrac64 (*math/big.Rat).SetInt (*math/big.Rat).SetInt64 (*math/big.Rat).SetUint64 (*math/big.Rat).Sub math/big.NewRat
+*math/big.Rat,bool (*math/big.Rat).SetString
+*math/big.Rat,math/big.Accuracy (*math/big.Float).Rat
+*math/rand.Rand math/rand.New
+*math/rand/v2.ChaCha8 math/rand/v2.NewChaCha8
+*math/rand/v2.PCG math/rand/v2.NewPCG
+*mime.WordDecoder @net/mail.AddressParser.WordDecoder
+*mime/multipart.Form @net/http.Request.MultipartForm
+*mime/multipart.Form,error (*mime/multipart.Reader).ReadForm
+*mime/multipart.Part,error (*mime/multipart.Reader).NextPart (*mime/multipart.Reader).NextRawPart
+*mime/multipart.Reader mime/multipart.NewReader
+*mime/multipart.Reader,error (*net/http.Request).MultipartReader
+*mime/multipart.Writer mime/multipart.NewWriter
+*mime/quotedprintable.Reader mime/quotedprintable.NewReader
+*mime/quotedprintable.Writer mime/quotedprintable.NewWriter
+*net.Dialer @crypto/tls.Dialer.NetDialer
+*net.IPAddr,error net.ResolveIPAddr
+*net.IPConn,error (*net.Dialer).DialIP net.DialIP net.ListenIP
+*net.Interface,error net.InterfaceByIndex net.InterfaceByName
+*net.Resolver @net.DefaultResolver @net.Dialer.Resolver
+*net.TCPAddr net.TCPAddrFromAddrPort
+*net.TCPAddr,error net.ResolveTCPAddr
+*net.TCPConn,error (*net.Dialer).DialTCP (*net.TCPListener).AcceptTCP net.DialTCP
+*net.TCPListener,error net.ListenTCP
+*net.UDPAddr net.UDPAddrFromAddrPort
+*net.UDPAddr,error net.ResolveUDPAddr
+*net.UDPConn,error (*net.Dialer).DialUDP net.DialUDP net.ListenMulticastUDP net.ListenUDP
+*net.UnixAddr,error net.ResolveUnixAddr
+*net.UnixConn,error (*net.Dialer).DialUnix (*net.UnixListener).AcceptUnix net.DialUnix net.ListenUnixgram
+*net.UnixListener,error net.ListenUnix
+*net/http.Client (*net/http/httptest.Server).Client @net/http.DefaultClient
+*net/http.ClientConn,error (*net/http.Transport).NewClientConn
+*net/http.Cookie,error (*net/http.Request).Cookie net/http.ParseSetCookie
+*net/http.CrossOriginProtection net/http.NewCrossOriginProtection
+*net/http.Request (*net/http.Request).Clone (*net/http.Request).WithContext @net/http.Response.Request @net/http/httputil.ProxyRequest.In @net/http/httputil.ProxyRequest.Out net/http/httptest.NewRequest net/http/httptest.NewRequestWithContext
+*net/http.Request,error (*net/http/httputil.ServerConn).Read net/http.NewRequest net/http.NewRequestWithContext net/http.ReadRequest net/http/cgi.Request net/http/cgi.RequestFromMap
+*net/http.Response (*net/http/httptest.ResponseRecorder).Result @net/http.Request.Response
+*net/http.Response,error (*net/http.Client).Do (*net/http.Client).Get (*net/http.Client).Head (*net/http.Client).Post (*net/http.Client).PostForm (*net/http.ClientConn).RoundTrip (*net/http.Transport).RoundTrip (*net/http/httputil.ClientConn).Do
+*net/http.Response,error (*net/http/httputil.ClientConn).Read (net/http.RoundTripper).RoundTrip net/http.Get net/http.Head net/http.Post net/http.PostForm net/http.ReadResponse
+*net/http.ResponseController net/http.NewResponseController
+*net/http.Server @net/http/httptest.Server.Config
+*net/http.Transport (*net/http.Transport).Clone
+*net/http/cookiejar.Jar,error net/http/cookiejar.New
+*net/http/httptest.ResponseRecorder net/http/httptest.NewRecorder
+*net/http/httptest.Server net/http/httptest.NewServer net/http/httptest.NewTLSServer net/http/httptest.NewTestServer net/http/httptest.NewUnstartedServer
+*net/http/httputil.ClientConn net/http/httputil.NewClientConn net/http/httputil.NewProxyClientConn
+*net/http/httputil.ReverseProxy net/http/httputil.NewSingleHostReverseProxy
+*net/http/httputil.ServerConn net/http/httputil.NewServerConn
+*net/mail.Address,error (*net/mail.AddressParser).Parse net/mail.ParseAddress
+*net/mail.Message,error net/mail.ReadMessage
+*net/rpc.Client net/rpc.NewClient net/rpc.NewClientWithCodec net/rpc/jsonrpc.NewClient
+*net/rpc.Client,error net/rpc.Dial net/rpc.DialHTTP net/rpc.DialHTTPPath net/rpc/jsonrpc.Dial
+*net/rpc.Server @net/rpc.DefaultServer net/rpc.NewServer
+*net/smtp.Client,error net/smtp.Dial net/smtp.NewClient
+*net/textproto.Conn @net/smtp.Client.Text net/textproto.NewConn
+*net/textproto.Conn,error net/textproto.Dial
+*net/textproto.Reader net/textproto.NewReader
+*net/textproto.Writer net/textproto.NewWriter
+*net/url.URL (*net/url.URL).Clone (*net/url.URL).JoinPath (*net/url.URL).ResolveReference @net/http.Request.URL
+*net/url.URL,error (*net/http.Response).Location (*net/url.URL).Parse net/http.ProxyFromEnvironment net/url.Parse net/url.ParseRequestURI
+*os.File @os.Stderr @os.Stdin @os.Stdout os.NewFile
+*os.File,*os.File,error os.Pipe
+*os.File,error (*net.IPConn).File (*net.TCPConn).File (*net.TCPListener).File (*net.UDPConn).File (*net.UnixConn).File (*net.UnixListener).File (*os.Root).Create (*os.Root).Open
+*os.File,error (*os.Root).OpenFile io/ioutil.TempFile os.Create os.CreateTemp os.Open os.OpenFile os.OpenInRoot
+*os.Process @os/exec.Cmd.Process
+*os.Process,error os.FindProcess os.StartProcess
+*os.ProcessState,error (*os.Process).Wait
+*os.Root,error (*os.Root).OpenRoot os.OpenRoot
+*os/exec.Cmd os/exec.Command os/exec.CommandContext
+*os/user.Group,error os/user.LookupGroup os/user.LookupGroupId
+*os/user.User,error os/user.Current os/user.Lookup os/user.LookupId
+*plugin.Plugin,error plugin.Open
+*reflect.MapIter (reflect.Value).MapRange
+*regexp.Regexp (*regexp.Regexp).Copy regexp.MustCompile regexp.MustCompilePOSIX
+*regexp.Regexp,error regexp.Compile regexp.CompilePOSIX
+*regexp/syntax.Prog,error regexp/syntax.Compile
+*regexp/syntax.Regexp,error regexp/syntax.Parse
+*runtime/debug.BuildInfo,error debug/buildinfo.Read debug/buildinfo.ReadFile runtime/debug.ParseBuildInfo
+*runtime/pprof.Profile runtime/pprof.Lookup runtime/pprof.NewProfile
+*runtime/trace.FlightRecorder runtime/trace.NewFlightRecorder
+*strings.Reader strings.NewReader
+*strings.Replacer strings.NewReplacer
+*text/tabwriter.Writer (*text/tabwriter.Writer).Init text/tabwriter.NewWriter
+*text/template.Template (*text/template.Template).Delims (*text/template.Template).Funcs (*text/template.Template).Lookup (*text/template.Template).New (*text/template.Template).Option text/template.Must text/template.New
+*text/template.Template,error (*text/template.Template).AddParseTree (*text/template.Template).Clone (*text/template.Template).Parse (*text/template.Template).ParseFS (*text/template.Template).ParseFiles (*text/template.Template).ParseGlob text/template.ParseFS text/template.ParseFiles
+*text/template.Template,error text/template.ParseGlob
+*text/template/parse.Tree (*text/template/parse.Tree).Copy (text/template.Template).Copy @html/template.Template.Tree ^text/template.Template.Tree text/template/parse.New
+*text/template/parse.Tree,error (*text/template/parse.Tree).Parse
+*time.Location,error time.LoadLocation time.LoadLocationFromTZData
+*uint8,error syscall.BytePtrFromString
+[]*archive/zip.File @archive/zip.Reader.File
+[]*crypto/x509.Certificate @crypto/tls.CertificateVerificationError.UnverifiedCertificates @crypto/tls.ConnectionState.PeerCertificates
+[]*crypto/x509.Certificate,error crypto/x509.ParseCertificates
+[]*database/sql.ColumnType,error (*database/sql.Rows).ColumnTypes
+[]*debug/elf.Prog @debug/elf.File.Progs
+[]*debug/elf.Section @debug/elf.File.Sections
+[]*debug/macho.Section @debug/macho.File.Sections
+[]*debug/pe.Section @debug/pe.File.Sections
+[]*debug/plan9obj.Section @debug/plan9obj.File.Sections
+[]*html/template.Template (*html/template.Template).Templates
+[]*math/big.Int @crypto/rsa.PrivateKey.Primes
+[]*net.IPNet @crypto/x509.Certificate.ExcludedIPRanges @crypto/x509.Certificate.PermittedIPRanges
+[]*net.MX,error (*net.Resolver).LookupMX net.LookupMX
+[]*net.NS,error (*net.Resolver).LookupNS net.LookupNS
+[]*net/http.Cookie (*net/http.Request).Cookies (*net/http.Request).CookiesNamed (*net/http.Response).Cookies (*net/http/cookiejar.Jar).Cookies (net/http.CookieJar).Cookies
+[]*net/http.Cookie,error net/http.ParseCookie
+[]*net/mail.Address,error (*net/mail.AddressParser).ParseList (net/mail.Header).AddressList net/mail.ParseAddressList
+[]*net/url.URL @crypto/x509.Certificate.URIs @crypto/x509.CertificateRequest.URIs
+[]*os.File @os.ProcAttr.Files @os/exec.Cmd.ExtraFiles
+[]*runtime/pprof.Profile runtime/pprof.Profiles
+[]*text/template.Template (*text/template.Template).Templates
+[][]*crypto/x509.Certificate @crypto/tls.ConnectionState.VerifiedChains
+[][]*crypto/x509.Certificate,error (*crypto/x509.Certificate).Verify
+[][]string,error (*encoding/csv.Reader).ReadAll
+[]crypto/tls.Certificate @crypto/tls.Config.Certificates
+[]crypto/x509.ExtKeyUsage @crypto/x509.Certificate.ExtKeyUsage @crypto/x509.VerifyOptions.KeyUsages
+[]crypto/x509.OID @crypto/x509.Certificate.Policies @crypto/x509.VerifyOptions.CertificatePolicies
+[]crypto/x509.PolicyMapping @crypto/x509.Certificate.PolicyMappings
+[]crypto/x509.RevocationListEntry @crypto/x509.RevocationList.RevokedCertificateEntries
+[]crypto/x509/pkix.RevokedCertificate @crypto/x509/pkix.TBSCertificateList.RevokedCertificates
+[]debug/elf.DynamicVersion,error (*debug/elf.File).DynamicVersions
+[]debug/elf.DynamicVersionNeed,error (*debug/elf.File).DynamicVersionNeeds
+[]debug/elf.ImportedSymbol,error (*debug/elf.File).ImportedSymbols
+[]debug/elf.Symbol,error (*debug/elf.File).DynamicSymbols (*debug/elf.File).Symbols
+[]debug/macho.FatArch @debug/macho.FatFile.Arches
+[]debug/pe.COFFSymbol @debug/pe.File.COFFSymbols
+[]debug/plan9obj.Sym,error (*debug/plan9obj.File).Symbols
+[]go/ast.DirectiveArg,error (*go/ast.Directive).ParseArgs
+[]int,error os.Getgroups syscall.Getgroups
+[]io/fs.DirEntry,error (*os.File).ReadDir (embed.FS).ReadDir (io/fs.ReadDirFS).ReadDir (io/fs.ReadDirFile).ReadDir (testing/fstest.MapFS).ReadDir io/fs.ReadDir os.ReadDir
+[]io/fs.FileInfo,error (*os.File).Readdir
+[]log/slog.Attr (log/slog.Value).Group
+[]net.Addr,error (*net.Interface).Addrs (*net.Interface).MulticastAddrs net.InterfaceAddrs
+[]net.IP @crypto/x509.Certificate.IPAddresses @crypto/x509.CertificateRequest.IPAddresses
+[]net.IP,error (*net.Resolver).LookupIP net.LookupIP
+[]net.IPAddr @net/http/httptrace.DNSDoneInfo.Addrs
+[]net.IPAddr,error (*net.Resolver).LookupIPAddr
+[]net.Interface,error net.Interfaces
+[]net/netip.Addr,error (*net.Resolver).LookupNetIP
+[]os.FileInfo,error (net/http.File).Readdir io/ioutil.ReadDir
+[]reflect.StructField reflect.VisibleFields
+[]reflect.Value (reflect.Value).Call (reflect.Value).CallSlice (reflect.Value).MapKeys
+[]string,error (*database/sql.Rows).Columns (*debug/elf.File).DynString (*debug/elf.File).ImportedLibraries (*debug/macho.File).ImportedLibraries (*debug/macho.File).ImportedSymbols (*debug/pe.File).ImportedLibraries (*debug/pe.File).ImportedSymbols (*encoding/csv.Reader).Read
+[]string,error (*net.Resolver).LookupAddr (*net.Resolver).LookupHost (*net.Resolver).LookupTXT (*net/textproto.Conn).ReadDotLines (*net/textproto.Reader).ReadDotLines (*os.File).Readdirnames (*os/user.User).GroupIds (debug/macho.FatArch).ImportedLibraries
+[]string,error (debug/macho.FatArch).ImportedSymbols (io/fs.GlobFS).Glob (testing/fstest.MapFS).Glob go/build/constraint.PlusBuildLines io/fs.Glob mime.ExtensionsByType net.LookupAddr net.LookupHost
+[]string,error net.LookupTXT path/filepath.Glob
+[]time.Time @runtime/debug.GCStats.PauseEnd
+[]uint64,error (*debug/elf.File).DynValue
+[]uint8,*crypto/hpke.Sender,error crypto/hpke.NewSender
+[]uint8,*crypto/tls.SessionState,error (*crypto/tls.ClientSessionState).ResumptionState
+[]uint8,*math/big.Int,*math/big.Int,error crypto/elliptic.GenerateKey
+[]uint8,[]uint8,error crypto/mlkem/mlkemtest.Encapsulate1024 crypto/mlkem/mlkemtest.Encapsulate768
+[]uint8,bool,error (*bufio.Reader).ReadLine (bufio.ReadWriter).ReadLine
+[]uint8,error (*bufio.Reader).Peek (*bufio.Reader).ReadBytes (*bufio.Reader).ReadSlice (*bytes.Buffer).Peek (*bytes.Buffer).ReadBytes (*crypto/ecdh.PrivateKey).ECDH (*crypto/ecdsa.PrivateKey).Bytes (*crypto/ecdsa.PrivateKey).Sign
+[]uint8,error (*crypto/ecdsa.PublicKey).Bytes (*crypto/hpke.Recipient).Export (*crypto/hpke.Recipient).Open (*crypto/hpke.Sender).Export (*crypto/hpke.Sender).Seal (*crypto/mldsa.PrivateKey).Sign (*crypto/mldsa.PrivateKey).SignDeterministic (*crypto/mlkem.DecapsulationKey1024).Decapsulate
+[]uint8,error (*crypto/mlkem.DecapsulationKey768).Decapsulate (*crypto/rsa.PrivateKey).Decrypt (*crypto/rsa.PrivateKey).Sign (*crypto/sha3.SHA3).AppendBinary (*crypto/sha3.SHA3).MarshalBinary (*crypto/sha3.SHAKE).AppendBinary (*crypto/sha3.SHAKE).MarshalBinary (*crypto/tls.Config).EncryptTicket
+[]uint8,error (*crypto/tls.ConnectionState).ExportKeyingMaterial (*crypto/tls.SessionState).Bytes (*crypto/x509.Certificate).CreateCRL (*debug/elf.Section).Data (*debug/macho.Section).Data (*debug/macho.Segment).Data (*debug/pe.Section).Data (*debug/plan9obj.Section).Data
+[]uint8,error (*encoding/base32.Encoding).AppendDecode (*encoding/base32.Encoding).DecodeString (*encoding/base64.Encoding).AppendDecode (*encoding/base64.Encoding).DecodeString (*encoding/json.RawMessage).MarshalJSON (*log/slog.LevelVar).AppendText (*log/slog.LevelVar).MarshalText (*math/big.Float).AppendText
+[]uint8,error (*math/big.Float).GobEncode (*math/big.Float).MarshalText (*math/big.Int).AppendText (*math/big.Int).GobEncode (*math/big.Int).MarshalJSON (*math/big.Int).MarshalText (*math/big.Rat).AppendText (*math/big.Rat).GobEncode
+[]uint8,error (*math/big.Rat).MarshalText (*math/rand/v2.ChaCha8).AppendBinary (*math/rand/v2.ChaCha8).MarshalBinary (*math/rand/v2.PCG).AppendBinary (*math/rand/v2.PCG).MarshalBinary (*net/textproto.Conn).ReadContinuedLineBytes (*net/textproto.Conn).ReadDotBytes (*net/textproto.Conn).ReadLineBytes
+[]uint8,error (*net/textproto.Reader).ReadContinuedLineBytes (*net/textproto.Reader).ReadDotBytes (*net/textproto.Reader).ReadLineBytes (*net/url.URL).AppendBinary (*net/url.URL).MarshalBinary (*os.Root).ReadFile (*os/exec.Cmd).CombinedOutput (*os/exec.Cmd).Output
+[]uint8,error (*regexp.Regexp).AppendText (*regexp.Regexp).MarshalText (bufio.ReadWriter).Peek (bufio.ReadWriter).ReadBytes (bufio.ReadWriter).ReadSlice (crypto.Decapsulator).Decapsulate (crypto.Decrypter).Decrypt (crypto.MessageSigner).Sign
+[]uint8,error (crypto.MessageSigner).SignMessage (crypto.Signer).Sign (crypto/cipher.AEAD).Open (crypto/ecdh.KeyExchanger).ECDH (crypto/ed25519.PrivateKey).Sign (crypto/hpke.PrivateKey).Bytes (crypto/x509.OID).AppendBinary (crypto/x509.OID).AppendText
+[]uint8,error (crypto/x509.OID).MarshalBinary (crypto/x509.OID).MarshalText (embed.FS).ReadFile (encoding.BinaryAppender).AppendBinary (encoding.BinaryMarshaler).MarshalBinary (encoding.TextAppender).AppendText (encoding.TextMarshaler).MarshalText (encoding/gob.GobEncoder).GobEncode
+[]uint8,error (encoding/json.Marshaler).MarshalJSON (encoding/json.RawMessage).MarshalJSON (encoding/json/jsontext.Value).MarshalJSON (encoding/json/v2.Marshaler).MarshalJSON (fmt.ScanState).Token (io/fs.ReadFileFS).ReadFile (log/slog.Level).AppendText (log/slog.Level).MarshalJSON
+[]uint8,error (log/slog.Level).MarshalText (net.IP).AppendText (net.IP).MarshalText (net/netip.Addr).AppendBinary (net/netip.Addr).AppendText (net/netip.Addr).MarshalBinary (net/netip.Addr).MarshalText (net/netip.AddrPort).AppendBinary
+[]uint8,error (net/netip.AddrPort).AppendText (net/netip.AddrPort).MarshalBinary (net/netip.AddrPort).MarshalText (net/netip.Prefix).AppendBinary (net/netip.Prefix).AppendText (net/netip.Prefix).MarshalBinary (net/netip.Prefix).MarshalText (net/smtp.Auth).Next
+[]uint8,error (testing/fstest.MapFS).ReadFile (time.Time).AppendBinary (time.Time).AppendText (time.Time).GobEncode (time.Time).MarshalBinary (time.Time).MarshalJSON (time.Time).MarshalText (uuid.UUID).AppendText
+[]uint8,error (uuid.UUID).MarshalText crypto.SignMessage crypto/ecdsa.SignASN1 crypto/hkdf.Expand crypto/hkdf.Extract crypto/hkdf.Key crypto/hpke.Open crypto/hpke.Seal
+[]uint8,error crypto/pbkdf2.Key crypto/rsa.DecryptOAEP crypto/rsa.DecryptPKCS1v15 crypto/rsa.EncryptOAEP crypto/rsa.EncryptOAEPWithOptions crypto/rsa.EncryptPKCS1v15 crypto/rsa.SignPKCS1v15 crypto/rsa.SignPSS
+[]uint8,error crypto/x509.CreateCertificate crypto/x509.CreateCertificateRequest crypto/x509.CreateRevocationList crypto/x509.DecryptPEMBlock crypto/x509.MarshalECPrivateKey crypto/x509.MarshalPKCS8PrivateKey crypto/x509.MarshalPKIXPublicKey encoding/asn1.Marshal
+[]uint8,error encoding/asn1.MarshalWithParams encoding/asn1.Unmarshal encoding/asn1.UnmarshalWithParams encoding/binary.Append encoding/hex.AppendDecode encoding/hex.DecodeString encoding/json.Marshal encoding/json.MarshalIndent
+[]uint8,error encoding/json/jsontext.AppendFormat encoding/json/jsontext.AppendQuote encoding/json/jsontext.AppendUnquote encoding/json/v2.Marshal encoding/xml.Marshal encoding/xml.MarshalIndent go/format.Source io.ReadAll
+[]uint8,error io/fs.ReadFile io/ioutil.ReadAll io/ioutil.ReadFile net/http/httputil.DumpRequest net/http/httputil.DumpRequestOut net/http/httputil.DumpResponse os.ReadFile syscall.ByteSliceFromString
+_,error (*debug/dwarf.Data).Ranges crypto/x509.ParsePKCS8PrivateKey crypto/x509.ParsePKIXPublicKey go/parser.ParseDir text/template/parse.Parse
+archive/zip.FileHeader ^archive/zip.File.FileHeader
+archive/zip.Reader ^archive/zip.ReadCloser.Reader
+bool,error (*go/build.Context).MatchFile (*net.TCPConn).MultipathTCP path.Match path/filepath.Match regexp.Match regexp.MatchReader regexp.MatchString strconv.ParseBool
+complex128,error strconv.ParseComplex
+compress/gzip.Header ^compress/gzip.Reader.Header ^compress/gzip.Writer.Header
+context.Context (*crypto/tls.CertificateRequestInfo).Context (*crypto/tls.ClientHelloInfo).Context (*net/http.Request).Context (*testing.B).Context (*testing.F).Context (*testing.T).Context (testing.TB).Context context.Background
+context.Context context.TODO context.WithValue context.WithoutCancel net/http/httptrace.WithClientTrace runtime/pprof.WithLabels
+context.Context,*runtime/trace.Task runtime/trace.NewTask
+context.Context,context.CancelCauseFunc context.WithCancelCause
+context.Context,context.CancelFunc context.WithCancel context.WithDeadline context.WithDeadlineCause context.WithTimeout context.WithTimeoutCause os/signal.NotifyContext
+crypto.Hash (*crypto/ed25519.Options).HashFunc (*crypto/mldsa.Options).HashFunc (*crypto/rsa.PSSOptions).HashFunc (crypto.Hash).HashFunc (crypto.SignerOpts).HashFunc @crypto/ed25519.Options.Hash @crypto/rsa.OAEPOptions.Hash @crypto/rsa.OAEPOptions.MGFHash
+crypto.Hash @crypto/rsa.PSSOptions.Hash
+crypto/cipher.AEAD,error crypto/cipher.NewGCM crypto/cipher.NewGCMWithNonceSize crypto/cipher.NewGCMWithRandomNonce crypto/cipher.NewGCMWithTagSize
+crypto/cipher.Block,error crypto/aes.NewCipher crypto/des.NewCipher crypto/des.NewTripleDESCipher
+crypto/dsa.Parameters ^crypto/dsa.PublicKey.Parameters
+crypto/dsa.PublicKey ^crypto/dsa.PrivateKey.PublicKey
+crypto/ecdh.Curve (*crypto/ecdh.PrivateKey).Curve (*crypto/ecdh.PublicKey).Curve (crypto/ecdh.KeyExchanger).Curve crypto/ecdh.P256 crypto/ecdh.P384 crypto/ecdh.P521 crypto/ecdh.X25519
+crypto/ecdsa.PublicKey ^crypto/ecdsa.PrivateKey.PublicKey
+crypto/ed25519.PrivateKey crypto/ed25519.NewKeyFromSeed
+crypto/ed25519.PublicKey,crypto/ed25519.PrivateKey,error crypto/ed25519.GenerateKey
+crypto/elliptic.Curve ^crypto/ecdsa.PublicKey.Curve crypto/elliptic.P224 crypto/elliptic.P256 crypto/elliptic.P384 crypto/elliptic.P521
+crypto/hpke.AEAD,error crypto/hpke.NewAEAD
+crypto/hpke.KDF,error crypto/hpke.NewKDF
+crypto/hpke.KEM (crypto/hpke.PrivateKey).KEM (crypto/hpke.PublicKey).KEM crypto/hpke.DHKEM crypto/hpke.MLKEM1024 crypto/hpke.MLKEM1024P384 crypto/hpke.MLKEM768 crypto/hpke.MLKEM768P256 crypto/hpke.MLKEM768X25519
+crypto/hpke.KEM,error crypto/hpke.NewKEM
+crypto/hpke.PrivateKey,error (crypto/hpke.KEM).DeriveKeyPair (crypto/hpke.KEM).GenerateKey (crypto/hpke.KEM).NewPrivateKey crypto/hpke.NewDHKEMPrivateKey crypto/hpke.NewHybridPrivateKey crypto/hpke.NewMLKEMPrivateKey
+crypto/hpke.PublicKey (crypto/hpke.PrivateKey).PublicKey
+crypto/hpke.PublicKey,error (crypto/hpke.KEM).NewPublicKey crypto/hpke.NewDHKEMPublicKey crypto/hpke.NewHybridPublicKey crypto/hpke.NewMLKEMPublicKey
+crypto/rsa.PrecomputedValues @crypto/rsa.PrivateKey.Precomputed
+crypto/rsa.PublicKey ^crypto/rsa.PrivateKey.PublicKey
+crypto/tls.Certificate,error crypto/tls.LoadX509KeyPair crypto/tls.X509KeyPair
+crypto/tls.ClientSessionCache @crypto/tls.Config.ClientSessionCache crypto/tls.NewLRUClientSessionCache
+crypto/tls.ConnectionState (*crypto/tls.Conn).ConnectionState (*crypto/tls.QUICConn).ConnectionState
+crypto/tls.ConnectionState,bool (*net/smtp.Client).TLSConnectionState
+crypto/tls.QUICEvent (*crypto/tls.QUICConn).NextEvent
+crypto/x509.OID (crypto/x509.ExtKeyUsage).OID @crypto/x509.PolicyMapping.IssuerDomainPolicy @crypto/x509.PolicyMapping.SubjectDomainPolicy
+crypto/x509.OID,error crypto/x509.OIDFromASN1OID crypto/x509.OIDFromInts crypto/x509.ParseOID
+crypto/x509/pkix.TBSCertificateList @crypto/x509/pkix.CertificateList.TBSCertList
+database/sql.Result,error (*database/sql.Conn).ExecContext (*database/sql.DB).Exec (*database/sql.DB).ExecContext (*database/sql.Stmt).Exec (*database/sql.Stmt).ExecContext (*database/sql.Tx).Exec (*database/sql.Tx).ExecContext
+database/sql/driver.Conn,error (database/sql/driver.Connector).Connect (database/sql/driver.Driver).Open
+database/sql/driver.Connector,error (database/sql/driver.DriverContext).OpenConnector
+database/sql/driver.Driver (*database/sql.DB).Driver (database/sql/driver.Connector).Driver
+database/sql/driver.Result,error (database/sql/driver.Execer).Exec (database/sql/driver.ExecerContext).ExecContext (database/sql/driver.Stmt).Exec (database/sql/driver.StmtExecContext).ExecContext
+database/sql/driver.Rows,error (database/sql/driver.Queryer).Query (database/sql/driver.QueryerContext).QueryContext (database/sql/driver.Stmt).Query (database/sql/driver.StmtQueryContext).QueryContext
+database/sql/driver.Stmt,error (database/sql/driver.Conn).Prepare (database/sql/driver.ConnPrepareContext).PrepareContext
+database/sql/driver.Tx,error (database/sql/driver.Conn).Begin (database/sql/driver.ConnBeginTx).BeginTx
+database/sql/driver.Value,error (database/sql.NullBool).Value (database/sql.NullByte).Value (database/sql.NullFloat64).Value (database/sql.NullInt16).Value (database/sql.NullInt32).Value (database/sql.NullInt64).Value (database/sql.NullString).Value (database/sql.NullTime).Value
+database/sql/driver.Value,error (database/sql/driver.NotNull).ConvertValue (database/sql/driver.Null).ConvertValue (database/sql/driver.ValueConverter).ConvertValue (database/sql/driver.Valuer).Value
+database/sql/driver.ValueConverter (database/sql/driver.ColumnConverter).ColumnConverter @database/sql/driver.NotNull.Converter @database/sql/driver.Null.Converter
+debug/dwarf.Type,error (*debug/dwarf.Data).Type
+debug/pe.StringTable @debug/pe.File.StringTable
+encoding/json.Token,error (*encoding/json.Decoder).Token
+encoding/json/jsontext.Token (encoding/json/jsontext.Token).Clone @encoding/json/jsontext.BeginArray @encoding/json/jsontext.BeginObject @encoding/json/jsontext.EndArray @encoding/json/jsontext.EndObject @encoding/json/jsontext.False @encoding/json/jsontext.Null @encoding/json/jsontext.True
+encoding/json/jsontext.Token encoding/json/jsontext.Bool encoding/json/jsontext.Float encoding/json/jsontext.Float32 encoding/json/jsontext.Int encoding/json/jsontext.String encoding/json/jsontext.Uint
+encoding/json/jsontext.Token,error (*encoding/json/jsontext.Decoder).ReadToken
+encoding/json/jsontext.Value (encoding/json/jsontext.Value).Clone @encoding/json/v2.SemanticError.JSONValue
+encoding/json/jsontext.Value,error (*encoding/json/jsontext.Decoder).ReadValue
+encoding/xml.Attr,error (encoding/xml.MarshalerAttr).MarshalXMLAttr
+encoding/xml.Token,error (*encoding/xml.Decoder).RawToken (*encoding/xml.Decoder).Token (encoding/xml.TokenReader).Token
+error (*archive/tar.Writer).AddFS (*archive/tar.Writer).Close (*archive/tar.Writer).Flush (*archive/tar.Writer).WriteHeader (*archive/zip.ReadCloser).Close (*archive/zip.Writer).AddFS (*archive/zip.Writer).Close (*archive/zip.Writer).Copy
+error (*archive/zip.Writer).Flush (*archive/zip.Writer).SetComment (*bufio.Reader).UnreadByte (*bufio.Reader).UnreadRune (*bufio.Scanner).Err (*bufio.Writer).Flush (*bufio.Writer).WriteByte (*bytes.Buffer).UnreadByte
+error (*bytes.Buffer).UnreadRune (*bytes.Buffer).WriteByte (*bytes.Reader).UnreadByte (*bytes.Reader).UnreadRune (*compress/flate.Writer).Close (*compress/flate.Writer).Flush (*compress/gzip.Reader).Close (*compress/gzip.Reader).Reset
+error (*compress/gzip.Writer).Close (*compress/gzip.Writer).Flush (*compress/lzw.Reader).Close (*compress/lzw.Writer).Close (*compress/zlib.Writer).Close (*compress/zlib.Writer).Flush (*crypto/rsa.PrivateKey).Validate (*crypto/sha3.SHA3).UnmarshalBinary
+error (*crypto/sha3.SHAKE).UnmarshalBinary (*crypto/tls.CertificateRequestInfo).SupportsCertificate (*crypto/tls.CertificateVerificationError).Unwrap (*crypto/tls.ClientHelloInfo).SupportsCertificate (*crypto/tls.Conn).Close (*crypto/tls.Conn).CloseWrite (*crypto/tls.Conn).Handshake (*crypto/tls.Conn).HandshakeContext
+error (*crypto/tls.Conn).SetDeadline (*crypto/tls.Conn).SetReadDeadline (*crypto/tls.Conn).SetWriteDeadline (*crypto/tls.Conn).VerifyHostname (*crypto/tls.QUICConn).Close (*crypto/tls.QUICConn).HandleData (*crypto/tls.QUICConn).SendSessionTicket (*crypto/tls.QUICConn).Start
+error (*crypto/tls.QUICConn).StoreSession (*crypto/x509.Certificate).CheckCRLSignature (*crypto/x509.Certificate).CheckSignature (*crypto/x509.Certificate).CheckSignatureFrom (*crypto/x509.Certificate).VerifyHostname (*crypto/x509.CertificateRequest).CheckSignature (*crypto/x509.OID).UnmarshalBinary (*crypto/x509.OID).UnmarshalText
+error (*crypto/x509.RevocationList).CheckSignatureFrom (*database/sql.Conn).Close (*database/sql.Conn).PingContext (*database/sql.Conn).Raw (*database/sql.DB).Close (*database/sql.DB).Ping (*database/sql.DB).PingContext (*database/sql.NullBool).Scan
+error (*database/sql.NullByte).Scan (*database/sql.NullFloat64).Scan (*database/sql.NullInt16).Scan (*database/sql.NullInt32).Scan (*database/sql.NullInt64).Scan (*database/sql.NullString).Scan (*database/sql.NullTime).Scan (*database/sql.Row).Err
+error (*database/sql.Row).Scan (*database/sql.Rows).Close (*database/sql.Rows).Err (*database/sql.Rows).Scan (*database/sql.Stmt).Close (*database/sql.Tx).Commit (*database/sql.Tx).Rollback (*debug/dwarf.Data).AddSection
+error (*debug/dwarf.Data).AddTypes (*debug/dwarf.LineReader).Next (*debug/dwarf.LineReader).SeekPC (*debug/elf.File).Close (*debug/macho.FatFile).Close (*debug/macho.File).Close (*debug/pe.File).Close (*debug/plan9obj.File).Close
+error (*encoding/csv.ParseError).Unwrap (*encoding/csv.Writer).Error (*encoding/csv.Writer).Write (*encoding/csv.Writer).WriteAll (*encoding/gob.Decoder).Decode (*encoding/gob.Decoder).DecodeValue (*encoding/gob.Encoder).Encode (*encoding/gob.Encoder).EncodeValue
+error (*encoding/json.Decoder).Decode (*encoding/json.Encoder).Encode (*encoding/json.MarshalerError).Unwrap (*encoding/json.Number).UnmarshalJSONFrom (*encoding/json.RawMessage).UnmarshalJSON (*encoding/json.UnmarshalTypeError).Unwrap (*encoding/json/jsontext.Decoder).SkipValue (*encoding/json/jsontext.Encoder).WriteToken
+error (*encoding/json/jsontext.Encoder).WriteValue (*encoding/json/jsontext.SyntacticError).Unwrap (*encoding/json/jsontext.Value).Canonicalize (*encoding/json/jsontext.Value).Compact (*encoding/json/jsontext.Value).Format (*encoding/json/jsontext.Value).Indent (*encoding/json/jsontext.Value).UnmarshalJSON (*encoding/json/v2.SemanticError).Unwrap
+error (*encoding/xml.Decoder).Decode (*encoding/xml.Decoder).DecodeElement (*encoding/xml.Decoder).Skip (*encoding/xml.Encoder).Close (*encoding/xml.Encoder).Encode (*encoding/xml.Encoder).EncodeElement (*encoding/xml.Encoder).EncodeToken (*encoding/xml.Encoder).Flush
+error (*flag.FlagSet).Parse (*flag.FlagSet).Set (*go/printer.Config).Fprint (*go/token.FileSet).Read (*go/token.FileSet).Write (*go/types.ArgumentError).Unwrap (*go/types.Checker).Files (*hash/maphash.Hash).WriteByte
+error (*html/template.Template).Execute (*html/template.Template).ExecuteTemplate (*image/png.Encoder).Encode (*index/suffixarray.Index).Read (*index/suffixarray.Index).Write (*io.PipeReader).Close (*io.PipeReader).CloseWithError (*io.PipeWriter).Close
+error (*io.PipeWriter).CloseWithError (*io/fs.PathError).Unwrap (*log.Logger).Output (*log/slog.JSONHandler).Handle (*log/slog.Level).UnmarshalJSON (*log/slog.Level).UnmarshalText (*log/slog.LevelVar).UnmarshalText (*log/slog.MultiHandler).Handle
+error (*log/slog.TextHandler).Handle (*math/big.Float).GobDecode (*math/big.Float).Scan (*math/big.Float).UnmarshalText (*math/big.Int).GobDecode (*math/big.Int).Scan (*math/big.Int).UnmarshalJSON (*math/big.Int).UnmarshalText
+error (*math/big.Rat).GobDecode (*math/big.Rat).Scan (*math/big.Rat).UnmarshalText (*math/rand/v2.ChaCha8).UnmarshalBinary (*math/rand/v2.PCG).UnmarshalBinary (*mime/multipart.Form).RemoveAll (*mime/multipart.Part).Close (*mime/multipart.Writer).Close
+error (*mime/multipart.Writer).SetBoundary (*mime/multipart.Writer).WriteField (*mime/quotedprintable.Writer).Close (*net.DNSConfigError).Unwrap (*net.DNSError).Unwrap (*net.IP).UnmarshalText (*net.IPConn).Close (*net.IPConn).SetDeadline
+error (*net.IPConn).SetReadBuffer (*net.IPConn).SetReadDeadline (*net.IPConn).SetWriteBuffer (*net.IPConn).SetWriteDeadline (*net.OpError).Unwrap (*net.TCPConn).Close (*net.TCPConn).CloseRead (*net.TCPConn).CloseWrite
+error (*net.TCPConn).SetDeadline (*net.TCPConn).SetKeepAlive (*net.TCPConn).SetKeepAliveConfig (*net.TCPConn).SetKeepAlivePeriod (*net.TCPConn).SetLinger (*net.TCPConn).SetNoDelay (*net.TCPConn).SetReadBuffer (*net.TCPConn).SetReadDeadline
+error (*net.TCPConn).SetWriteBuffer (*net.TCPConn).SetWriteDeadline (*net.TCPListener).Close (*net.TCPListener).SetDeadline (*net.UDPConn).Close (*net.UDPConn).SetDeadline (*net.UDPConn).SetReadBuffer (*net.UDPConn).SetReadDeadline
+error (*net.UDPConn).SetWriteBuffer (*net.UDPConn).SetWriteDeadline (*net.UnixConn).Close (*net.UnixConn).CloseRead (*net.UnixConn).CloseWrite (*net.UnixConn).SetDeadline (*net.UnixConn).SetReadBuffer (*net.UnixConn).SetReadDeadline
+error (*net.UnixConn).SetWriteBuffer (*net.UnixConn).SetWriteDeadline (*net.UnixListener).Close (*net.UnixListener).SetDeadline (*net/http.ClientConn).Close (*net/http.ClientConn).Err (*net/http.ClientConn).Reserve (*net/http.Cookie).Valid
+error (*net/http.CrossOriginProtection).AddTrustedOrigin (*net/http.CrossOriginProtection).Check (*net/http.Request).ParseForm (*net/http.Request).ParseMultipartForm (*net/http.Request).Write (*net/http.Request).WriteProxy (*net/http.Response).Write (*net/http.ResponseController).EnableFullDuplex
+error (*net/http.ResponseController).Flush (*net/http.ResponseController).SetReadDeadline (*net/http.ResponseController).SetWriteDeadline (*net/http.Server).Close (*net/http.Server).ListenAndServe (*net/http.Server).ListenAndServeTLS (*net/http.Server).Serve (*net/http.Server).ServeTLS
+error (*net/http.Server).Shutdown (*net/http/httputil.ClientConn).Close (*net/http/httputil.ClientConn).Write (*net/http/httputil.ServerConn).Close (*net/http/httputil.ServerConn).Write (*net/netip.Addr).UnmarshalBinary (*net/netip.Addr).UnmarshalText (*net/netip.AddrPort).UnmarshalBinary
+error (*net/netip.AddrPort).UnmarshalText (*net/netip.Prefix).UnmarshalBinary (*net/netip.Prefix).UnmarshalText (*net/rpc.Client).Call (*net/rpc.Client).Close (*net/rpc.Server).Register (*net/rpc.Server).RegisterName (*net/rpc.Server).ServeRequest
+error (*net/smtp.Client).Auth (*net/smtp.Client).Close (*net/smtp.Client).Hello (*net/smtp.Client).Mail (*net/smtp.Client).Noop (*net/smtp.Client).Quit (*net/smtp.Client).Rcpt (*net/smtp.Client).Reset
+error (*net/smtp.Client).StartTLS (*net/smtp.Client).Verify (*net/textproto.Conn).Close (*net/textproto.Conn).PrintfLine (*net/textproto.Writer).PrintfLine (*net/url.Error).Unwrap (*net/url.URL).UnmarshalBinary (*os.File).Chdir
+error (*os.File).Chmod (*os.File).Chown (*os.File).Close (*os.File).SetDeadline (*os.File).SetReadDeadline (*os.File).SetWriteDeadline (*os.File).Sync (*os.File).Truncate
+error (*os.LinkError).Unwrap (*os.PathError).Unwrap (*os.Process).Kill (*os.Process).Release (*os.Process).Signal (*os.Process).WithHandle (*os.Root).Chmod (*os.Root).Chown
+error (*os.Root).Chtimes (*os.Root).Close (*os.Root).Lchown (*os.Root).Link (*os.Root).Mkdir (*os.Root).MkdirAll (*os.Root).Remove (*os.Root).RemoveAll
+error (*os.Root).Rename (*os.Root).Symlink (*os.Root).WriteFile (*os.SyscallError).Unwrap (*os/exec.Cmd).Run (*os/exec.Cmd).Start (*os/exec.Cmd).Wait (*os/exec.Error).Unwrap
+error (*regexp.Regexp).UnmarshalText (*runtime/pprof.Profile).WriteTo (*runtime/trace.FlightRecorder).Start (*strconv.NumError).Unwrap (*strings.Builder).WriteByte (*strings.Reader).UnreadByte (*strings.Reader).UnreadRune (*text/tabwriter.Writer).Flush
+error (*text/template.Template).Execute (*text/template.Template).ExecuteTemplate (*time.Time).GobDecode (*time.Time).UnmarshalBinary (*time.Time).UnmarshalJSON (*time.Time).UnmarshalText (*uuid.UUID).UnmarshalText (bufio.ReadWriter).Flush
+error (bufio.ReadWriter).UnreadByte (bufio.ReadWriter).UnreadRune (bufio.ReadWriter).WriteByte (compress/flate.Resetter).Reset (compress/zlib.Resetter).Reset (context.Context).Err (crypto/cipher.StreamWriter).Close (crypto/x509.SystemRootsError).Unwrap
+error (database/sql.Scanner).Scan (database/sql/driver.Conn).Close (database/sql/driver.NamedValueChecker).CheckNamedValue (database/sql/driver.Pinger).Ping (database/sql/driver.Rows).Close (database/sql/driver.Rows).Next (database/sql/driver.RowsColumnScanner).Close (database/sql/driver.RowsColumnScanner).Next
+error (database/sql/driver.RowsColumnScanner).NextRow (database/sql/driver.RowsColumnScanner).ScanColumn (database/sql/driver.RowsColumnTypeDatabaseTypeName).Close (database/sql/driver.RowsColumnTypeDatabaseTypeName).Next (database/sql/driver.RowsColumnTypeLength).Close (database/sql/driver.RowsColumnTypeLength).Next (database/sql/driver.RowsColumnTypeNullable).Close (database/sql/driver.RowsColumnTypeNullable).Next
+error (database/sql/driver.RowsColumnTypePrecisionScale).Close (database/sql/driver.RowsColumnTypePrecisionScale).Next (database/sql/driver.RowsColumnTypeScanType).Close (database/sql/driver.RowsColumnTypeScanType).Next (database/sql/driver.RowsNextResultSet).Close (database/sql/driver.RowsNextResultSet).Next (database/sql/driver.RowsNextResultSet).NextResultSet (database/sql/driver.SessionResetter).ResetSession
+error (database/sql/driver.Stmt).Close (database/sql/driver.Tx).Commit (database/sql/driver.Tx).Rollback (debug/macho.FatArch).Close (encoding.BinaryUnmarshaler).UnmarshalBinary (encoding.TextUnmarshaler).UnmarshalText (encoding/gob.GobDecoder).GobDecode (encoding/json.Number).MarshalJSONTo
+error (encoding/json.Unmarshaler).UnmarshalJSON (encoding/json/v2.MarshalerTo).MarshalJSONTo (encoding/json/v2.Unmarshaler).UnmarshalJSON (encoding/json/v2.UnmarshalerFrom).UnmarshalJSONFrom (encoding/xml.Marshaler).MarshalXML (encoding/xml.Unmarshaler).UnmarshalXML (encoding/xml.UnmarshalerAttr).UnmarshalXMLAttr (flag.Getter).Set
+error (flag.Value).Set (fmt.ScanState).UnreadRune (fmt.Scanner).Scan (go/scanner.ErrorList).Err (io.ByteScanner).UnreadByte (io.ByteWriter).WriteByte (io.Closer).Close (io.ReadCloser).Close
+error (io.ReadSeekCloser).Close (io.ReadWriteCloser).Close (io.RuneScanner).UnreadRune (io.WriteCloser).Close (io/fs.File).Close (io/fs.ReadDirFile).Close (log/slog.Handler).Handle (mime/multipart.File).Close
+error (net.Conn).Close (net.Conn).SetDeadline (net.Conn).SetReadDeadline (net.Conn).SetWriteDeadline (net.Listener).Close (net.PacketConn).Close (net.PacketConn).SetDeadline (net.PacketConn).SetReadDeadline
+error (net.PacketConn).SetWriteDeadline (net/http.File).Close (net/http.Header).Write (net/http.Header).WriteSubset (net/http.Pusher).Push (net/rpc.ClientCodec).Close (net/rpc.ClientCodec).ReadResponseBody (net/rpc.ClientCodec).ReadResponseHeader
+error (net/rpc.ClientCodec).WriteRequest (net/rpc.ServerCodec).Close (net/rpc.ServerCodec).ReadRequestBody (net/rpc.ServerCodec).ReadRequestHeader (net/rpc.ServerCodec).WriteResponse (syscall.RawConn).Control (syscall.RawConn).Read (syscall.RawConn).Write
+error (text/template.ExecError).Unwrap context.Cause crypto/dsa.GenerateKey crypto/dsa.GenerateParameters crypto/ed25519.VerifyWithOptions crypto/mldsa.Verify crypto/rsa.DecryptPKCS1v15SessionKey crypto/rsa.VerifyPKCS1v15
+error crypto/rsa.VerifyPSS database/sql.ConvertAssign encoding/binary.Read encoding/binary.Write encoding/json.Compact encoding/json.Indent encoding/json.Unmarshal encoding/json/v2.MarshalEncode
+error encoding/json/v2.MarshalWrite encoding/json/v2.Unmarshal encoding/json/v2.UnmarshalDecode encoding/json/v2.UnmarshalRead encoding/pem.Encode encoding/xml.EscapeText encoding/xml.Unmarshal errors.Join
+error errors.New errors.Unwrap flag.Set fmt.Errorf go/ast.Fprint go/ast.Print go/format.Node go/printer.Fprint
+error go/types.CheckExpr image/gif.Encode image/gif.EncodeAll image/jpeg.Encode image/png.Encode io/fs.WalkDir io/ioutil.WriteFile log.Output
+error mime.AddExtensionType net/http.ListenAndServe net/http.ListenAndServeTLS net/http.Serve net/http.ServeTLS net/http/cgi.Serve net/http/fcgi.Serve net/rpc.Register
+error net/rpc.RegisterName net/rpc.ServeRequest net/smtp.SendMail os.Chdir os.Chmod os.Chown os.Chtimes os.CopyFS
+error os.Lchown os.Link os.Mkdir os.MkdirAll os.NewSyscallError os.Remove os.RemoveAll os.Rename
+error os.Setenv os.Symlink os.Truncate os.Unsetenv os.WriteFile path/filepath.Walk path/filepath.WalkDir runtime.StartTrace
+error runtime/coverage.ClearCounters runtime/coverage.WriteCounters runtime/coverage.WriteCountersDir runtime/coverage.WriteMeta runtime/coverage.WriteMetaDir runtime/debug.SetCrashOutput runtime/pprof.StartCPUProfile runtime/pprof.WriteHeapProfile
+error runtime/trace.Start syscall.Chdir syscall.Chmod syscall.Chown syscall.Exec syscall.Gettimeofday syscall.Kill syscall.Lchown
+error syscall.Link syscall.Mkdir syscall.Rename syscall.Rmdir syscall.Setenv syscall.Symlink syscall.Unlink syscall.Unsetenv
+error syscall.Utimes syscall.UtimesNano testing/fstest.TestFS testing/iotest.TestReader testing/quick.Check testing/quick.CheckEqual testing/slogtest.TestHandler
+flag.Value @flag.Flag.Value
+float32,error (encoding/json/jsontext.Token).Float32
+float64,error (encoding/json.Number).Float64 (encoding/json/jsontext.Token).Float strconv.ParseFloat
+go/ast.Directive,bool go/ast.ParseDirective
+go/ast.Expr,error go/parser.ParseExpr go/parser.ParseExprFrom
+go/build.Context @go/build.Default
+go/build/constraint.Expr,error go/build/constraint.Parse
+go/types.Importer @go/types.Config.Importer go/importer.Default go/importer.For go/importer.ForCompiler
+go/types.Type,error go/types.Instantiate
+go/types.TypeAndValue,error go/types.Eval
+hash.Cloner,error (*crypto/sha3.SHA3).Clone (*hash/maphash.Hash).Clone (hash.Cloner).Clone
+hash.Hash (crypto.Hash).New crypto/hmac.New crypto/md5.New crypto/sha1.New crypto/sha256.New crypto/sha256.New224 crypto/sha512.New crypto/sha512.New384
+hash.Hash crypto/sha512.New512_224 crypto/sha512.New512_256 hash/fnv.New128 hash/fnv.New128a
+hash.Hash32 hash/adler32.New hash/crc32.New hash/crc32.NewIEEE hash/fnv.New32 hash/fnv.New32a
+hash.Hash64 hash/crc64.New hash/fnv.New64 hash/fnv.New64a
+image.Config,error image/gif.DecodeConfig image/jpeg.DecodeConfig image/png.DecodeConfig
+image.Config,string,error image.DecodeConfig
+image.Image,error image/gif.Decode image/jpeg.Decode image/png.Decode
+image.Image,string,error image.Decode
+int,*net.IPAddr,error (*net.IPConn).ReadFromIP
+int,*net.UDPAddr,error (*net.UDPConn).ReadFromUDP
+int,*net.UnixAddr,error (*net.UnixConn).ReadFromUnix
+int,[]uint8,error bufio.ScanBytes bufio.ScanLines bufio.ScanRunes bufio.ScanWords
+int,error (*archive/tar.Reader).Read (*archive/tar.Writer).Write (*bufio.Reader).Discard (*bufio.Reader).Read (*bufio.Writer).Write (*bufio.Writer).WriteRune (*bufio.Writer).WriteString (*bytes.Buffer).Read
+int,error (*bytes.Buffer).Write (*bytes.Buffer).WriteRune (*bytes.Buffer).WriteString (*bytes.Reader).Read (*bytes.Reader).ReadAt (*compress/flate.Writer).Write (*compress/gzip.Reader).Read (*compress/gzip.Writer).Write
+int,error (*compress/lzw.Reader).Read (*compress/lzw.Writer).Write (*compress/zlib.Writer).Write (*crypto/sha3.SHA3).Write (*crypto/sha3.SHAKE).Read (*crypto/sha3.SHAKE).Write (*crypto/tls.Conn).Read (*crypto/tls.Conn).Write
+int,error (*encoding/base32.Encoding).Decode (*encoding/base64.Encoding).Decode (*hash/maphash.Hash).Write (*hash/maphash.Hash).WriteString (*io.LimitedReader).Read (*io.OffsetWriter).Write (*io.OffsetWriter).WriteAt (*io.PipeReader).Read
+int,error (*io.PipeWriter).Write (*io.SectionReader).Read (*io.SectionReader).ReadAt (*math/rand.Rand).Read (*math/rand/v2.ChaCha8).Read (*mime/multipart.Part).Read (*mime/quotedprintable.Reader).Read (*mime/quotedprintable.Writer).Write
+int,error (*net.Buffers).Read (*net.IPConn).Read (*net.IPConn).Write (*net.IPConn).WriteTo (*net.IPConn).WriteToIP (*net.Resolver).LookupPort (*net.TCPConn).Read (*net.TCPConn).Write
+int,error (*net.UDPConn).Read (*net.UDPConn).Write (*net.UDPConn).WriteTo (*net.UDPConn).WriteToUDP (*net.UDPConn).WriteToUDPAddrPort (*net.UnixConn).Read (*net.UnixConn).Write (*net.UnixConn).WriteTo
+int,error (*net.UnixConn).WriteToUnix (*net/http/httptest.ResponseRecorder).Write (*net/http/httptest.ResponseRecorder).WriteString (*os.File).Read (*os.File).ReadAt (*os.File).Write (*os.File).WriteAt (*os.File).WriteString
+int,error (*strings.Builder).Write (*strings.Builder).WriteRune (*strings.Builder).WriteString (*strings.Reader).Read (*strings.Reader).ReadAt (*strings.Replacer).WriteString (*text/tabwriter.Writer).Write (bufio.ReadWriter).Discard
+int,error (bufio.ReadWriter).Read (bufio.ReadWriter).Write (bufio.ReadWriter).WriteRune (bufio.ReadWriter).WriteString (compress/flate.Reader).Read (crypto/cipher.StreamReader).Read (crypto/cipher.StreamWriter).Write (debug/elf.Prog).ReadAt
+int,error (debug/elf.Section).ReadAt (debug/macho.Section).ReadAt (debug/macho.Segment).ReadAt (debug/pe.Section).ReadAt (debug/plan9obj.Section).ReadAt (fmt.ScanState).Read (fmt.State).Write (hash.Cloner).Write
+int,error (hash.Hash).Write (hash.Hash32).Write (hash.Hash64).Write (hash.XOF).Read (hash.XOF).Write (image/jpeg.Reader).Read (io.ReadCloser).Read (io.ReadSeekCloser).Read
+int,error (io.ReadSeeker).Read (io.ReadWriteCloser).Read (io.ReadWriteCloser).Write (io.ReadWriteSeeker).Read (io.ReadWriteSeeker).Write (io.ReadWriter).Read (io.ReadWriter).Write (io.Reader).Read
+int,error (io.ReaderAt).ReadAt (io.StringWriter).WriteString (io.WriteCloser).Write (io.WriteSeeker).Write (io.Writer).Write (io.WriterAt).WriteAt (io/fs.File).Read (io/fs.ReadDirFile).Read
+int,error (mime/multipart.File).Read (mime/multipart.File).ReadAt (net.Conn).Read (net.Conn).Write (net.PacketConn).WriteTo (net/http.File).Read (net/http.ResponseWriter).Write crypto/rand.Read
+int,error encoding/binary.Decode encoding/binary.Encode encoding/hex.Decode fmt.Fprint fmt.Fprintf fmt.Fprintln fmt.Fscan fmt.Fscanf
+int,error fmt.Fscanln fmt.Print fmt.Printf fmt.Println fmt.Scan fmt.Scanf fmt.Scanln fmt.Sscan
+int,error fmt.Sscanf fmt.Sscanln io.ReadAtLeast io.ReadFull io.WriteString math/rand.Read net.LookupPort strconv.Atoi
+int,error syscall.Readlink
+int,int,error (*net.IPConn).WriteMsgIP (*net.UDPConn).WriteMsgUDP (*net.UDPConn).WriteMsgUDPAddrPort (*net.UnixConn).WriteMsgUnix encoding/ascii85.Decode
+int,int,int,*net.IPAddr,error (*net.IPConn).ReadMsgIP
+int,int,int,*net.UDPAddr,error (*net.UDPConn).ReadMsgUDP
+int,int,int,*net.UnixAddr,error (*net.UnixConn).ReadMsgUnix
+int,int,int,net/netip.AddrPort,error (*net.UDPConn).ReadMsgUDPAddrPort
+int,net.Addr,error (*net.IPConn).ReadFrom (*net.UDPConn).ReadFrom (*net.UnixConn).ReadFrom (net.PacketConn).ReadFrom
+int,net/netip.AddrPort,error (*net.UDPConn).ReadFromUDPAddrPort
+int,reflect.Value,bool reflect.Select
+int,string,error (*net/textproto.Conn).ReadCodeLine (*net/textproto.Conn).ReadResponse (*net/textproto.Reader).ReadCodeLine (*net/textproto.Reader).ReadResponse
+int,uintptr,error syscall.StartProcess
+int32,bool,string,error strconv.UnquoteChar
+int32,int,error (*bufio.Reader).ReadRune (*bytes.Buffer).ReadRune (*bytes.Reader).ReadRune (*strings.Reader).ReadRune (bufio.ReadWriter).ReadRune (fmt.ScanState).ReadRune (io.RuneReader).ReadRune (io.RuneScanner).ReadRune
+int64,error (*archive/zip.File).DataOffset (*bufio.Reader).WriteTo (*bufio.Writer).ReadFrom (*bytes.Buffer).ReadFrom (*bytes.Buffer).WriteTo (*bytes.Reader).Seek (*bytes.Reader).WriteTo (*io.OffsetWriter).Seek
+int64,error (*io.SectionReader).Seek (*net.Buffers).WriteTo (*net.TCPConn).ReadFrom (*net.TCPConn).WriteTo (*os.File).ReadFrom (*os.File).Seek (*os.File).WriteTo (*runtime/trace.FlightRecorder).WriteTo
+int64,error (*strings.Reader).Seek (*strings.Reader).WriteTo (bufio.ReadWriter).ReadFrom (bufio.ReadWriter).WriteTo (database/sql.Result).LastInsertId (database/sql.Result).RowsAffected (database/sql/driver.Result).LastInsertId (database/sql/driver.Result).RowsAffected
+int64,error (database/sql/driver.RowsAffected).LastInsertId (database/sql/driver.RowsAffected).RowsAffected (encoding/json.Number).Int64 (encoding/json/jsontext.Token).Int (io.ReadSeekCloser).Seek (io.ReadSeeker).Seek (io.ReadWriteSeeker).Seek (io.ReaderFrom).ReadFrom
+int64,error (io.Seeker).Seek (io.WriteSeeker).Seek (io.WriterTo).WriteTo (mime/multipart.File).Seek (net/http.File).Seek encoding/binary.ReadVarint io.Copy io.CopyBuffer
+int64,error io.CopyN strconv.ParseInt
+io.ReadCloser @net/http.Request.Body @net/http.Response.Body compress/flate.NewReader compress/flate.NewReaderDict compress/lzw.NewReader io.NopCloser io/ioutil.NopCloser net/http.MaxBytesReader
+io.ReadCloser,error (*archive/zip.File).Open (*os/exec.Cmd).StderrPipe (*os/exec.Cmd).StdoutPipe compress/zlib.NewReader compress/zlib.NewReaderDict
+io.ReadSeeker (*debug/elf.Prog).Open (*debug/elf.Section).Open (*debug/macho.Section).Open (*debug/macho.Segment).Open (*debug/pe.Section).Open (*debug/plan9obj.Section).Open
+io.Reader (*encoding/json.Decoder).Buffered (*net/textproto.Conn).DotReader (*net/textproto.Reader).DotReader @crypto/cipher.StreamReader.R @crypto/rand.Reader @io.LimitedReader.R @net/mail.Message.Body @os/exec.Cmd.Stdin
+io.Reader compress/bzip2.NewReader encoding/ascii85.NewDecoder encoding/base32.NewDecoder encoding/base64.NewDecoder encoding/hex.NewDecoder io.LimitReader io.MultiReader io.TeeReader
+io.Reader net/http/httputil.NewChunkedReader testing/iotest.DataErrReader testing/iotest.ErrReader testing/iotest.HalfReader testing/iotest.NewReadLogger testing/iotest.OneByteReader testing/iotest.TimeoutReader
+io.Reader,error (*archive/zip.File).OpenRaw
+io.ReaderAt ^debug/elf.Prog.ReaderAt ^debug/elf.Section.ReaderAt ^debug/macho.Section.ReaderAt ^debug/macho.Segment.ReaderAt ^debug/pe.Section.ReaderAt ^debug/plan9obj.Section.ReaderAt
+io.ReaderAt,int64,int64 (*io.SectionReader).Outer
+io.WriteCloser (*net/textproto.Conn).DotWriter (*net/textproto.Writer).DotWriter compress/lzw.NewWriter encoding/ascii85.NewEncoder encoding/base32.NewEncoder encoding/base64.NewEncoder encoding/hex.Dumper net/http/httputil.NewChunkedWriter
+io.WriteCloser,error (*net/smtp.Client).Data (*os/exec.Cmd).StdinPipe
+io.Writer (*flag.FlagSet).Output (*log.Logger).Writer (*testing.B).Output (*testing.F).Output (*testing.T).Output (testing.TB).Output @crypto/cipher.StreamWriter.W @crypto/tls.Config.KeyLogWriter
+io.Writer @io.Discard @net/http/cgi.Handler.Stderr @os/exec.Cmd.Stderr @os/exec.Cmd.Stdout encoding/hex.NewEncoder io.MultiWriter log.Writer testing/iotest.NewWriteLogger
+io.Writer testing/iotest.TruncateWriter
+io.Writer,error (*archive/zip.Writer).Create (*archive/zip.Writer).CreateHeader (*archive/zip.Writer).CreateRaw (*mime/multipart.Writer).CreateFormField (*mime/multipart.Writer).CreateFormFile (*mime/multipart.Writer).CreatePart
+io/fs.DirEntry io/fs.FileInfoToDirEntry
+io/fs.FS (*os.Root).FS os.DirFS
+io/fs.FS,error (io/fs.SubFS).Sub (testing/fstest.MapFS).Sub io/fs.Sub
+io/fs.File,error (*archive/zip.ReadCloser).Open (*archive/zip.Reader).Open (embed.FS).Open (io/fs.FS).Open (io/fs.GlobFS).Open (io/fs.ReadDirFS).Open (io/fs.ReadFileFS).Open (io/fs.ReadLinkFS).Open
+io/fs.File,error (io/fs.StatFS).Open (io/fs.SubFS).Open (testing/fstest.MapFS).Open
+io/fs.FileInfo,error (*os.File).Stat (*os.Root).Lstat (*os.Root).Stat (io/fs.DirEntry).Info (io/fs.File).Stat (io/fs.ReadDirFile).Stat (io/fs.ReadLinkFS).Lstat (io/fs.StatFS).Stat
+io/fs.FileInfo,error (testing/fstest.MapFS).Lstat (testing/fstest.MapFS).Stat io/fs.Lstat io/fs.Stat os.Lstat os.Stat
+log/slog.Attr log/slog.Any log/slog.Bool log/slog.Duration log/slog.Float64 log/slog.Group log/slog.GroupAttrs log/slog.Int log/slog.Int64
+log/slog.Attr log/slog.String log/slog.Time log/slog.Uint64
+log/slog.Handler (*log/slog.JSONHandler).WithAttrs (*log/slog.JSONHandler).WithGroup (*log/slog.Logger).Handler (*log/slog.MultiHandler).WithAttrs (*log/slog.MultiHandler).WithGroup (*log/slog.TextHandler).WithAttrs (*log/slog.TextHandler).WithGroup (log/slog.Handler).WithAttrs
+log/slog.Handler (log/slog.Handler).WithGroup @log/slog.DiscardHandler
+log/slog.Level (*log/slog.LevelVar).Level (log/slog.Level).Level (log/slog.Leveler).Level @log/slog.Record.Level log/slog.SetLogLoggerLevel
+log/slog.Leveler @log/slog.HandlerOptions.Level
+log/slog.LogValuer (log/slog.Value).LogValuer
+log/slog.Record (log/slog.Record).Clone log/slog.NewRecord
+log/slog.Value (log/slog.LogValuer).LogValue (log/slog.Value).Resolve @log/slog.Attr.Value log/slog.AnyValue log/slog.BoolValue log/slog.DurationValue log/slog.Float64Value log/slog.GroupValue
+log/slog.Value log/slog.Int64Value log/slog.IntValue log/slog.StringValue log/slog.TimeValue log/slog.Uint64Value
+mime/multipart.File,*mime/multipart.FileHeader,error (*net/http.Request).FormFile
+mime/multipart.File,error (*mime/multipart.FileHeader).Open
+net.Conn (*crypto/tls.Conn).NetConn @crypto/tls.ClientHelloInfo.Conn @crypto/tls.QUICConfig.ClientHelloInfoConn @crypto/tls.RecordHeaderError.Conn @net/http/httptrace.GotConnInfo.Conn
+net.Conn,*bufio.ReadWriter,error (*net/http.ResponseController).Hijack (net/http.Hijacker).Hijack
+net.Conn,*bufio.Reader (*net/http/httputil.ClientConn).Hijack (*net/http/httputil.ServerConn).Hijack
+net.Conn,error (*crypto/tls.Dialer).Dial (*crypto/tls.Dialer).DialContext (*net.Dialer).Dial (*net.Dialer).DialContext (*net.TCPListener).Accept (*net.UnixListener).Accept (net.Listener).Accept net.Dial
+net.Conn,error net.DialTimeout net.FileConn
+net.Conn,net.Conn net.Pipe
+net.HardwareAddr,error net.ParseMAC
+net.IP (net.IP).Mask (net.IP).To16 (net.IP).To4 @net.IPAddr.IP @net.IPNet.IP @net.IPv4allrouter @net.IPv4allsys @net.IPv4bcast
+net.IP @net.IPv4zero @net.IPv6interfacelocalallnodes @net.IPv6linklocalallnodes @net.IPv6linklocalallrouters @net.IPv6loopback @net.IPv6unspecified @net.IPv6zero @net.TCPAddr.IP
+net.IP @net.UDPAddr.IP net.IPv4 net.ParseIP
+net.IP,*net.IPNet,error net.ParseCIDR
+net.Listener @net/http/httptest.Server.Listener crypto/tls.NewListener
+net.Listener,error (*net.ListenConfig).Listen crypto/tls.Listen net.FileListener net.Listen
+net.PacketConn,error (*net.ListenConfig).ListenPacket net.FilePacketConn net.ListenPacket
+net/http.CookieJar @net/http.Client.Jar
+net/http.File,error (net/http.Dir).Open (net/http.FileSystem).Open
+net/http.FileSystem net/http.FS
+net/http.Header (*net/http/httptest.ResponseRecorder).Header (net/http.Header).Clone (net/http.ResponseWriter).Header @net/http.PushOptions.Header @net/http.Request.Header @net/http.Request.Trailer @net/http.Response.Header @net/http.Response.Trailer
+net/http.Header @net/http.Transport.ProxyConnectHeader
+net/http.RoundTripper @net/http.Client.Transport @net/http.DefaultTransport @net/http/httputil.ReverseProxy.Transport net/http.NewFileTransport net/http.NewFileTransportFS
+net/mail.Header @net/mail.Message.Header
+net/netip.Addr (net/netip.Addr).Next (net/netip.Addr).Prev (net/netip.Addr).Unmap (net/netip.Addr).WithZone (net/netip.AddrPort).Addr (net/netip.Prefix).Addr net/netip.AddrFrom16 net/netip.AddrFrom4
+net/netip.Addr net/netip.IPv4Unspecified net/netip.IPv6LinkLocalAllNodes net/netip.IPv6LinkLocalAllRouters net/netip.IPv6Loopback net/netip.IPv6Unspecified net/netip.MustParseAddr
+net/netip.Addr,bool net/netip.AddrFromSlice
+net/netip.Addr,error net/netip.ParseAddr
+net/netip.AddrPort (*net.TCPAddr).AddrPort (*net.UDPAddr).AddrPort net/netip.AddrPortFrom net/netip.MustParseAddrPort
+net/netip.AddrPort,error net/netip.ParseAddrPort
+net/netip.Prefix (net/netip.Prefix).Masked net/netip.MustParsePrefix net/netip.PrefixFrom
+net/netip.Prefix,error (net/netip.Addr).Prefix net/netip.ParsePrefix
+net/rpc.ClientCodec net/rpc/jsonrpc.NewClientCodec
+net/rpc.ServerCodec net/rpc/jsonrpc.NewServerCodec
+net/smtp.Auth net/smtp.CRAMMD5Auth net/smtp.PlainAuth
+net/textproto.MIMEHeader,error (*net/textproto.Conn).ReadMIMEHeader (*net/textproto.Reader).ReadMIMEHeader
+net/textproto.Reader ^net/textproto.Conn.Reader
+net/textproto.Writer ^net/textproto.Conn.Writer
+net/url.Values,error net/url.ParseQuery
+os.FileInfo (*archive/tar.Header).FileInfo (*archive/zip.File).FileInfo (*archive/zip.FileHeader).FileInfo
+os.FileInfo,error (net/http.File).Stat
+plugin.Symbol,error (*plugin.Plugin).Lookup
+reflect.Method (reflect.Type).Method
+reflect.Method,bool (reflect.Type).MethodByName
+reflect.StructField (reflect.Type).Field (reflect.Type).FieldByIndex @encoding/json.UnmarshalFieldError.Field
+reflect.StructField,bool (reflect.Type).FieldByName (reflect.Type).FieldByNameFunc
+reflect.Type (*database/sql.ColumnType).ScanType (database/sql/driver.RowsColumnTypeScanType).ColumnTypeScanType (reflect.Type).Elem (reflect.Type).In (reflect.Type).Key (reflect.Type).Out (reflect.Value).Type @encoding/json.InvalidUnmarshalError.Type
+reflect.Type @encoding/json.MarshalerError.Type @encoding/json.UnmarshalFieldError.Type @encoding/json.UnmarshalTypeError.Type @encoding/json.UnsupportedTypeError.Type @encoding/json/v2.SemanticError.GoType @encoding/xml.TagPathError.Struct @encoding/xml.UnsupportedTypeError.Type @reflect.Method.Type
+reflect.Type @reflect.StructField.Type reflect.ArrayOf reflect.ChanOf reflect.FuncOf reflect.MapOf reflect.PointerTo reflect.PtrTo reflect.SliceOf
+reflect.Type reflect.StructOf reflect.TypeFor reflect.TypeOf
+reflect.Value (*reflect.MapIter).Key (*reflect.MapIter).Value (reflect.Value).Addr (reflect.Value).Convert (reflect.Value).Elem (reflect.Value).Field (reflect.Value).FieldByIndex (reflect.Value).FieldByName
+reflect.Value (reflect.Value).FieldByNameFunc (reflect.Value).Index (reflect.Value).MapIndex (reflect.Value).Method (reflect.Value).MethodByName (reflect.Value).Slice (reflect.Value).Slice3 (testing/quick.Generator).Generate
+reflect.Value @encoding/json.UnsupportedValueError.Value @reflect.Method.Func @reflect.SelectCase.Chan @reflect.SelectCase.Send reflect.Append reflect.AppendSlice reflect.Indirect reflect.MakeChan
+reflect.Value reflect.MakeFunc reflect.MakeMap reflect.MakeMapWithSize reflect.MakeSlice reflect.New reflect.NewAt reflect.SliceAt reflect.ValueOf
+reflect.Value reflect.Zero
+reflect.Value,bool (reflect.Value).Recv (reflect.Value).TryRecv testing/quick.Value
+reflect.Value,error (reflect.Value).FieldByIndexErr
+string,[]*net.SRV,error (*net.Resolver).LookupSRV net.LookupSRV
+string,[]uint8,error (net/smtp.Auth).Start
+string,_,error mime.ParseMediaType
+string,error (*bufio.Reader).ReadString (*bytes.Buffer).ReadString (*debug/pe.COFFSymbol).FullName (*mime.WordDecoder).Decode (*mime.WordDecoder).DecodeHeader (*net.Resolver).LookupCNAME (*net/textproto.Conn).ReadContinuedLine (*net/textproto.Conn).ReadLine
+string,error (*net/textproto.Reader).ReadContinuedLine (*net/textproto.Reader).ReadLine (*os.Root).Readlink (archive/tar.FileInfoNames).Gname (archive/tar.FileInfoNames).Uname (bufio.ReadWriter).ReadString (debug/pe.StringTable).String (io/fs.ReadLinkFS).ReadLink
+string,error (testing/fstest.MapFS).ReadLink go/build.ArchChar io/fs.ReadLink io/ioutil.TempDir net.LookupCNAME net/url.JoinPath net/url.PathUnescape net/url.QueryUnescape
+string,error os.Executable os.Getwd os.Hostname os.MkdirTemp os.Readlink os.UserCacheDir os.UserConfigDir os.UserHomeDir
+string,error os/exec.LookPath path/filepath.Abs path/filepath.EvalSymlinks path/filepath.Localize path/filepath.Rel strconv.QuotedPrefix strconv.Unquote syscall.Getwd
+string,string,error net.SplitHostPort
+syscall.RawConn,error (*net.IPConn).SyscallConn (*net.TCPConn).SyscallConn (*net.TCPListener).SyscallConn (*net.UDPConn).SyscallConn (*net.UnixConn).SyscallConn (*net.UnixListener).SyscallConn (*os.File).SyscallConn (syscall.Conn).SyscallConn
+time.Duration,error time.ParseDuration
+time.Time (*archive/zip.File).ModTime (*archive/zip.FileHeader).ModTime (archive/tar.FileInfoNames).ModTime (io/fs.FileInfo).ModTime (log/slog.Value).Time (os.FileInfo).ModTime (time.Time).Add (time.Time).AddDate
+time.Time (time.Time).In (time.Time).Local (time.Time).Round (time.Time).Truncate (time.Time).UTC @archive/tar.Header.AccessTime @archive/tar.Header.ChangeTime @archive/tar.Header.ModTime
+time.Time @archive/zip.FileHeader.Modified @compress/gzip.Header.ModTime @crypto/x509.Certificate.NotAfter @crypto/x509.Certificate.NotBefore @crypto/x509.RevocationList.NextUpdate @crypto/x509.RevocationList.ThisUpdate @crypto/x509.RevocationListEntry.RevocationTime @crypto/x509.VerifyOptions.CurrentTime
+time.Time @crypto/x509/pkix.RevokedCertificate.RevocationTime @crypto/x509/pkix.TBSCertificateList.NextUpdate @crypto/x509/pkix.TBSCertificateList.ThisUpdate @database/sql.NullTime.Time @log/slog.Record.Time @net.Dialer.Deadline @net/http.Cookie.Expires @runtime/debug.GCStats.LastGC
+time.Time @testing/fstest.MapFile.ModTime time.Date time.Now time.Unix time.UnixMicro time.UnixMilli
+time.Time,bool (*testing.T).Deadline (context.Context).Deadline
+time.Time,error (net/mail.Header).Date net/http.ParseTime net/mail.ParseDate time.Parse time.ParseInLocation
+time.Time,time.Time (time.Time).ZoneBounds
+uint,error (*net/textproto.Conn).Cmd
+uint64,*debug/gosym.Func,error (*debug/gosym.Table).LineToPC
+uint64,error (encoding/json/jsontext.Token).Uint encoding/binary.ReadUvarint strconv.ParseUint
+uint8,error (*bufio.Reader).ReadByte (*bytes.Buffer).ReadByte (*bytes.Reader).ReadByte (*strings.Reader).ReadByte (bufio.ReadWriter).ReadByte (compress/flate.Reader).ReadByte (image/jpeg.Reader).ReadByte (io.ByteReader).ReadByte
+uint8,error (io.ByteScanner).ReadByte
+uuid.UUID uuid.Max uuid.MustParse uuid.New uuid.NewV4 uuid.NewV7 uuid.Nil
+uuid.UUID,error uuid.Parse

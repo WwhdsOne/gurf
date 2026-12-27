@@ -1,0 +1,28 @@
+version: "2"
+run:
+  tests: false
+linters:
+  default: none
+  enable: [errcheck, staticcheck]
+  settings:
+    errcheck:
+      check-blank: true
+    staticcheck:
+      checks: [SA1029]
+  exclusions:
+    rules:
+      - path: 'skip\.go$'
+        linters: [errcheck]
+severity:
+  default: warning
+  rules:
+    - linters: [errcheck]
+      severity: error
+output:
+  formats:
+    json:
+      path: stdout
+  show-stats: false
+issues:
+  max-same-issues: 0
+  uniq-by-line: false

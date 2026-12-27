@@ -1,0 +1,17 @@
+version: "2"
+linters:
+  default: none
+  enable: [gocritic, musttag, tagliatelle]
+formatters:
+  enable: [goimports, gofumpt]
+  settings:
+    goimports:
+      local-prefixes: [example.org/expanded]
+issues:
+  uniq-by-line: false
+  max-same-issues: 0
+output:
+  formats:
+    json:
+      path: stdout
+  show-stats: false

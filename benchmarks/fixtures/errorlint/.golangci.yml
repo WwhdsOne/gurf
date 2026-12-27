@@ -1,0 +1,19 @@
+version: "2"
+linters:
+  default: none
+  enable: [errorlint]
+  settings:
+    errorlint:
+      errorf-multi: false
+      allowed-errors:
+        - err: io.EOF
+          fun: errors.New
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  uniq-by-line: false
+output:
+  formats:
+    json:
+      path: stdout
+  show-stats: false

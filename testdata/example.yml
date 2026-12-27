@@ -1,0 +1,21 @@
+version: "2"
+
+run:
+  relative-path-mode: gomod
+
+linters:
+  default: standard
+  enable:
+    - revive
+    - gocritic
+    - musttag
+    - tagliatelle
+
+formatters:
+  enable:
+    - goimports
+    - gofumpt
+
+issues:
+  # 同一行可能同时有格式和类型问题，保留各工具的原始诊断。
+  uniq-by-line: false

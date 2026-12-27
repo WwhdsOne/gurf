@@ -1,0 +1,16 @@
+version: "2"
+linters:
+  default: none
+  enable: [staticcheck]
+  settings:
+    staticcheck:
+      checks: [SA9003, SA1029, SA1006, SA1019, QF1008, S1002]
+issues:
+  uniq-by-line: false
+  max-issues-per-linter: 0
+  max-same-issues: 0
+output:
+  formats:
+    json:
+      path: stdout
+  show-stats: false

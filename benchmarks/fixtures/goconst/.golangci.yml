@@ -1,0 +1,23 @@
+version: "2"
+linters:
+  default: none
+  enable: [goconst]
+  settings:
+    goconst:
+      ignore-tests: true
+      numbers: true
+      min: 100
+      max: 599
+      ignore-string-values: ["^skip-"]
+      ignore-map-keys: true
+      ignore-functions: [println]
+      exclude-types: [Assignment]
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  uniq-by-line: false
+output:
+  formats:
+    json:
+      path: stdout
+  show-stats: false

@@ -1,0 +1,23 @@
+version: "2"
+linters:
+  default: none
+  enable: [gosec]
+  settings:
+    gosec:
+      includes: [G104, G301, G302, G306, G307]
+      confidence: high
+      config:
+        global:
+          audit: "enabled"
+        G104:
+          os: [Remove]
+        G307: "0600"
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  uniq-by-line: false
+output:
+  formats:
+    json:
+      path: stdout
+  show-stats: false

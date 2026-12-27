@@ -1,0 +1,12 @@
+version: "2"
+linters:
+  default: none
+  enable: [govet]
+issues:
+  uniq-by-line: false
+  max-same-issues: 0
+output:
+  formats:
+    json:
+      path: stdout
+  show-stats: false

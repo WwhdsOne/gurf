@@ -1,0 +1,16 @@
+version: "2"
+run:
+  relative-path-mode: gomod
+  concurrency: 5
+linters:
+  default: none
+  enable: [gocognit, funlen, nestif, dupl, nolintlint, errorlint, exhaustive, interfacebloat]
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  uniq-by-line: false
+output:
+  formats:
+    json:
+      path: stdout
+  show-stats: false

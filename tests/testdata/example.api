@@ -1,0 +1,10 @@
+syntax = "v1"
+
+type Request {
+    Name string `path:"name"`
+}
+
+service demo-api {
+    @handler Get
+    get /items/:id (Request)
+}
