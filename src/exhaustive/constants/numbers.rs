@@ -89,7 +89,7 @@ impl Scalar {
         Some(Self::Real(value))
     }
 
-    fn limbs(&self) -> u64 {
+    pub(super) fn limbs(&self) -> u64 {
         match self {
             Self::Int(n) => n.bits().div_ceil(64),
             Self::Real(q) => (q.numer().bits() + q.denom().bits()).div_ceil(64),
@@ -152,7 +152,7 @@ impl Scalar {
         }
     }
 
-    pub(super) fn unary(self, op: &str, base: Option<&str>) -> Option<Self> {
+    pub(super) fn unary(self, op: &str, base: Option<&str>, word_bits: usize) -> Option<Self> {
         match (op, self) {
             ("+", v) => Some(v),
             ("-", Self::Int(n)) => Some(Self::Int(-n)),
@@ -166,7 +166,8 @@ impl Scalar {
                     Some("uint8") => 8,
                     Some("uint16") => 16,
                     Some("uint32") => 32,
-                    Some("uint64" | "uint" | "uintptr") => 64,
+                    Some("uint64") => 64,
+                    Some("uint" | "uintptr") => word_bits,
                     _ => 0,
                 };
                 let bits = if width == 0 {
@@ -213,7 +214,9 @@ impl Scalar {
                 "&^" => x & !y,
                 _ => return None,
             }),
-            (Self::Text(mut x), Self::Text(y)) if op == "+" && x.len() + y.len() <= 65536 => {
+            (Self::Text(mut x), Self::Text(y))
+                if op == "+" && x.len() + y.len() <= super::STORAGE_LIMIT =>
+            {
                 x.extend(y);
                 Self::Text(x)
             }
@@ -265,5 +268,23 @@ mod tests {
             x = next;
         }
         panic!("unbounded multiplication");
+    }
+
+    #[test]
+    fn complements_use_target_word_width_only_for_machine_words() {
+        for (base, width, expected) in [
+            ("uint", 32, 32),
+            ("uintptr", 32, 32),
+            ("uint", 64, 64),
+            ("uint64", 32, 64),
+            ("uint32", 64, 32),
+        ] {
+            let result = Scalar::Int(BigInt::zero())
+                .unary("^", Some(base), width)
+                .unwrap()
+                .integer()
+                .unwrap();
+            assert_eq!(result, (BigInt::one() << expected) - 1);
+        }
     }
 }

@@ -244,7 +244,8 @@ pub(crate) fn binding(f: &File<'_>, name: &str, before: usize) -> Option<usize> 
                 last += 2;
             }
             if f.text(last + 1) == ":="
-                || (matches!(f.text(j - 1), "(" | "," | "var") && ident(f.text(last + 1)))
+                || (matches!(f.text(j - 1), "(" | "," | "var")
+                    && (ident(f.text(last + 1)) || matches!(f.text(last + 1), "*" | "[")))
             {
                 return Some(last);
             }

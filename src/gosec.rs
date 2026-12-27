@@ -2,24 +2,31 @@
 use crate::{File, Finding};
 use serde_json::Value;
 
+mod archive;
+mod calls;
 mod config;
 mod flow;
+mod http_policy;
+mod inputs;
 mod policy;
 mod values;
+mod walk;
 pub(crate) use values::conversion;
 
 pub const RULES: &[&str] = &[
-    "G102", "G103", "G104", "G106", "G108", "G109", "G110", "G111", "G112", "G114", "G115", "G116",
-    "G117", "G118", "G121", "G123", "G124", "G203", "G301", "G302", "G303", "G306", "G307", "G401",
-    "G402", "G403", "G404", "G405", "G406", "G501", "G502", "G503", "G504", "G505", "G506", "G507",
-    "G601", "G602",
+    "G102", "G103", "G104", "G106", "G107", "G108", "G109", "G110", "G111", "G112", "G113", "G114",
+    "G115", "G116", "G117", "G118", "G119", "G120", "G121", "G122", "G123", "G124", "G201", "G202",
+    "G203", "G204", "G301", "G302", "G303", "G304", "G305", "G306", "G307", "G401", "G402", "G403",
+    "G404", "G405", "G406", "G501", "G502", "G503", "G504", "G505", "G506", "G507", "G601", "G602",
 ];
 const MASKS: &[&str] = &["G301", "G302", "G306", "G307"];
 
 pub fn severity(code: &str, message: &str) -> &'static str {
     match code {
         "G103" | "G104" | "G602" => "low",
-        "G108" | "G109" | "G115" | "G116" | "G121" | "G123" | "G404" => "high",
+        "G108" | "G109" | "G113" | "G115" | "G116" | "G119" | "G121" | "G122" | "G123" | "G404" => {
+            "high"
+        }
         "G402" if !matches!(message, config::PREFER | config::MAY_PREFER) => "high",
         "G118" if message != flow::CANCEL => "high",
         _ => "medium",
@@ -29,9 +36,12 @@ pub fn severity(code: &str, message: &str) -> &'static str {
 fn confidence(code: &str, message: &str) -> &'static str {
     match code {
         "G112" | "G203" => "low",
-        "G109" | "G110" | "G111" | "G115" | "G116" | "G117" | "G404" | "G601" => "medium",
+        "G107" | "G109" | "G110" | "G111" | "G115" | "G116" | "G117" | "G122" | "G404" | "G601" => {
+            "medium"
+        }
         "G118" if message == flow::BACKGROUND => "medium",
         "G118" if message == flow::LOOP => "low",
+        "G119" if message == calls::HEADER => "medium",
         "G402" if matches!(message, config::MAY_SKIP | config::MAY_PREFER) => "low",
         _ => "high",
     }
@@ -244,6 +254,7 @@ pub fn check(f: &File<'_>, out: &mut Vec<Finding>, settings: &Value) {
             .any(|id| !matches!(id, "G104" | "G115" | "G117" | "G601") && !MASKS.contains(&id))
     {
         policy::check(f, out, settings);
+        calls::check(f, out, settings);
         config::check(f, out, settings);
         flow::check(f, out, settings);
         values::check(f, out, settings);
@@ -372,6 +383,64 @@ mod tests {
         let mut out = Vec::new();
         check(&file, &mut out, &settings);
         out.into_iter().map(|f| (f.line, f.code)).collect()
+    }
+
+    #[test]
+    fn url_and_file_inputs_respect_grouped_parameters_and_confidence() {
+        let src = r#"package p
+import ("net/http"; "os"; fp "path/filepath")
+var global = "sample"
+func inspect(a, b string) {
+ http.Get(global)
+ http.Get("sample")
+ a = fp.Clean(a)
+ os.Open(a)
+ os.Open(b)
+ os.Open(fp.Join("base", a))
+ os.Open(b) // #nosec G304
+}"#;
+        let mut cfg = json!({"includes":["G107","G304"]});
+        assert_eq!(codes(src, cfg.clone()), [(5, "G107"), (9, "G304")]);
+        cfg["confidence"] = json!("high");
+        assert_eq!(codes(src, cfg), [(9, "G304")]);
+    }
+
+    #[test]
+    fn api_rules_distinguish_request_signatures_and_receiver_identity() {
+        let src = r#"package sample
+import h "net/http"
+func regular(r *h.Request) {
+ r.Header.Set("Cookie","")
+ r.ParseMultipartForm(64)
+}
+func redirect(next *h.Request, history []*h.Request) {
+ next.Header = history[0].Header.Clone()
+ h := next.Header
+ h.Add("Authorization","")
+ next.Header.Set("X-Sample","")
+}"#;
+        assert_eq!(
+            codes(src, json!({"includes":["G119","G120"]})),
+            [(5, "G120"), (8, "G119"), (10, "G119")]
+        );
+        assert_eq!(
+            codes(src, json!({"includes":["G119"],"confidence":"high"})),
+            [(8, "G119")]
+        );
+    }
+
+    #[test]
+    fn command_arguments_skip_context_and_resolve_local_strings() {
+        let src = r#"package sample
+import ("context"; proc "os/exec")
+func f(ctx context.Context, name string) {
+ const command = "sample-renderer"
+ label:="sample"
+ _=proc.CommandContext(ctx,command,label)
+ _=proc.CommandContext(ctx,command,name)
+ _=proc.Command(command,name) // #nosec G204
+}"#;
+        assert_eq!(codes(src, json!({"includes":["G204"]})), [(7, "G204")]);
     }
 
     #[test]

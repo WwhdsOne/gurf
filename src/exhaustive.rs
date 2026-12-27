@@ -937,6 +937,61 @@ var valid=map[Shade]int{Red:1}"#,
     }
 
     #[test]
+    fn parenthesized_conversion_types_and_values() {
+        let rows = scan(
+            "type Kind int; type Alias = Kind; const(A Kind=1; B Kind=2; C=(Kind)(3); D=((Alias))((1+2),)); func f(v Kind){switch v{case A,B:}}",
+            Value::Null,
+        );
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].message.ends_with("colors.C|colors.D"));
+    }
+
+    #[test]
+    fn constant_expressions_use_a_bounded_heap_stack() {
+        let src = format!(
+            "const Mirror = {}Blue\nconst Total Shade = {}2{}\nconst Alias = {}0{}\n\
+             func f(s Shade){{switch s{{case Alias,Mirror,Total:}}}}",
+            "^".repeat(8000),
+            "0 + (".repeat(5000),
+            ")".repeat(5000),
+            "Shade(".repeat(5000),
+            ")".repeat(5000),
+        );
+        let rows = scan(&src, Value::Null);
+        assert!(rows.is_empty(), "{rows:?}");
+    }
+
+    #[test]
+    fn long_string_lengths_use_actual_byte_counts() {
+        let src = format!(
+            r#"const blob = "{}"
+               const First = Shade(len(blob)-70000)
+               const Second = Shade(len(blob+blob)-139999)
+               func f(s Shade){{switch s{{case First,Second,Green:}}}}"#,
+            "a".repeat(70000)
+        );
+        let rows = scan(&src, Value::Null);
+        assert!(rows.is_empty(), "{rows:?}");
+    }
+
+    #[test]
+    fn large_pending_operands_leave_budget_for_later_declarations() {
+        // A tiny source can otherwise suspend hundreds of MiB of clones
+        // before evaluating even the first concatenation.
+        let src = format!(
+            r#"const chunk = "{}"
+               const oversized = {}chunk{}
+               const Next Shade = 1
+               func f(s Shade){{switch s{{case Red,Next,Green:}}}}"#,
+            "x".repeat(70000),
+            "chunk + (".repeat(2048),
+            ")".repeat(2048)
+        );
+        let rows = scan(&src, Value::Null);
+        assert!(rows.is_empty(), "{rows:?}");
+    }
+
+    #[test]
     fn thousands_of_forward_references_and_a_cycle_do_not_recurse() {
         use std::fmt::Write;
         let mut src = String::from("const (Alias Shade = n0; ");

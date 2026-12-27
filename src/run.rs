@@ -478,7 +478,7 @@ fn analyze<'a>(
         let start = issues.len();
         let generated = !api && cfg.exclusions.generated(file.src);
         let relative = relative_path(path, &cfg.base);
-        // Separate dupl matches can span identical lines and must keep their multiplicity.
+        // Distinct duplicate blocks and SQL calls may point to the same source expression.
         let mut seen = HashSet::new();
         let mut push =
             |line: usize, column: usize, code: &str, message: &str, expected: Option<&str>| {
@@ -507,7 +507,10 @@ fn analyze<'a>(
                     if let Some(group) = suppression(&file, line, linter) {
                         return Some((group, linter));
                     }
-                    if linter != "dupl" && !seen.insert((line, column, linter, text)) {
+                    if linter != "dupl"
+                        && !matches!(code, "G201" | "G202")
+                        && !seen.insert((line, column, linter, text))
+                    {
                         return None;
                     }
                     issues.push(Issue {

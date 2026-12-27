@@ -360,6 +360,46 @@ fn misspell_runtime_normalizes_case_without_relaxing_config_verify() {
 }
 
 #[test]
+fn query_diagnostics_keep_one_occurrence_per_call_before_line_filtering() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::write(dir.join(".golangci.yml"),"version: '2'\nlinters:\n  default: none\n  enable: [gosec]\n  settings:\n    gosec:\n      includes: [G201, G202]\n").unwrap();
+    fs::write(
+        dir.join("file.go"),
+        r#"package sample
+import ("database/sql"; "fmt")
+func f(db *sql.DB, field string) {
+ query := fmt.Sprintf("SELECT %s FROM catalog",field)
+ db.Query(query)
+ db.Query(query)
+ db.Query("SELECT label FROM catalog WHERE name = ?",field)
+}"#,
+    )
+    .unwrap();
+    for (flag, count) in [("--uniq-by-line=false", 2), ("--uniq-by-line=true", 1)] {
+        let result = gurf(
+            dir,
+            &[
+                "run",
+                "--strict-config",
+                "--output.json.path=stdout",
+                flag,
+                "./...",
+            ],
+        );
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        let data: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        let issues = data["Issues"].as_array().unwrap();
+        assert_eq!(issues.len(), count);
+        assert!(
+            issues
+                .iter()
+                .all(|i| i["Text"] == "G201: SQL string formatting" && i["Pos"]["Line"] == 4)
+        );
+    }
+}
+
+#[test]
 fn gosec_warns_on_unimplemented_rules_and_keeps_linter_severity() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();

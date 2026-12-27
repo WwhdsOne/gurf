@@ -30,6 +30,19 @@ const ARCHES: &str = "386 amd64 amd64p32 arm armbe arm64 arm64be loong64 mips mi
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Target {
     tags: BTreeSet<String>,
+    word_bits: usize,
+}
+
+// Match go/types gcArchSizes. In particular Go's wasm has 64-bit ints.
+fn arch_bits(arch: &str) -> usize {
+    match arch {
+        "386" | "amd64p32" | "arm" | "mips" | "mipsle" => 32,
+        _ => 64,
+    }
+}
+
+pub fn word_bits() -> usize {
+    import_target().word_bits
 }
 
 // A scan worker processes exactly one build configuration. Dependency
@@ -98,6 +111,7 @@ impl Target {
                 }
                 .into()
             });
+        let word_bits = arch_bits(&arch);
         let mut tags = BTreeSet::from([os.clone(), arch, "gc".to_owned()]);
         if matches!(
             os.as_str(),
@@ -135,7 +149,7 @@ impl Target {
                 .flatten()
                 .filter_map(|v| v.as_str().map(str::to_owned)),
         );
-        Self { tags }
+        Self { tags, word_bits }
     }
 
     pub fn filename(&self, file: &str) -> bool {
@@ -264,9 +278,20 @@ impl Target {
 mod tests {
     use super::*;
     #[test]
+    fn gc_word_sizes_follow_the_architecture() {
+        for arch in ["386", "amd64p32", "arm", "mips", "mipsle"] {
+            assert_eq!(arch_bits(arch), 32);
+        }
+        for arch in ["amd64", "arm64", "wasm"] {
+            assert_eq!(arch_bits(arch), 64);
+        }
+    }
+
+    #[test]
     fn build_directives_respect_comment_boundaries() {
         let t = Target {
             tags: BTreeSet::new(),
+            word_bits: 64,
         };
         assert_eq!(t.source("/*\n//go:build never\n*/\npackage p"), Ok(true));
         assert_eq!(
@@ -281,6 +306,7 @@ mod tests {
     fn tags_are_parsed_even_on_the_short_circuit_path() {
         let t = Target {
             tags: ["a", "b"].map(str::to_owned).into(),
+            word_bits: 64,
         };
         for (expr, expected) in [
             ("a || missing && !b", true),

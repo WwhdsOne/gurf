@@ -11,6 +11,7 @@ use std::collections::HashMap;
 // Charge token traversal, operand lengths, and BigInt arithmetic in
 // approximate 64-bit limb operations, separately from cached bytes.
 struct Budget(u64);
+const STORAGE_LIMIT: usize = 4 * 1024 * 1024;
 impl Default for Budget {
     fn default() -> Self {
         Self(8 * 1024 * 1024)
@@ -133,7 +134,8 @@ impl<'a> Declarations<'a> {
             defs: &self,
             db,
             memo: vec![None; self.list.len()],
-            byte_budget: 4 * 1024 * 1024,
+            bases: HashMap::new(),
+            byte_budget: STORAGE_LIMIT,
             budget: Budget::default(),
         };
         for id in 0..self.list.len() {
@@ -190,6 +192,16 @@ struct Constant {
     value: Scalar,
 }
 impl Constant {
+    fn bytes(&self) -> usize {
+        self.ty.capacity()
+            + match &self.value {
+                Scalar::Text(s) => s.capacity(),
+                Scalar::Wide(_) => 72,
+                Scalar::Int(n) => n.bits().div_ceil(8) as usize,
+                Scalar::Real(q) => (q.numer().bits() + q.denom().bits()).div_ceil(8) as usize,
+            }
+    }
+
     fn untyped(value: Scalar) -> Self {
         Self {
             ty: String::new(),
@@ -237,6 +249,7 @@ struct Evaluator<'a, 's> {
     db: &'s Enums,
     // None = unseen. Some(None) = visiting or not evaluable.
     memo: Vec<Option<Option<Constant>>>,
+    bases: HashMap<&'s str, Option<&'s str>>,
     byte_budget: usize,
     budget: Budget,
 }
@@ -272,23 +285,14 @@ impl Evaluator<'_, '_> {
     }
 
     fn evaluate(&mut self, def: Definition<'_>) -> Option<Constant> {
-        let mut i = def.start;
-        let mut value = self.expression(def, &mut i, 0, 0)?;
-        if i != def.end {
-            return None;
-        }
+        let mut value = self.expression(def)?;
         if !def.declared.is_empty() {
             value.ty = self.db.canonical(def.declared).into();
             if let Some(base) = self.base(&value.ty) {
                 value.value = value.value.converted(base)?;
             }
         }
-        let bytes = match &value.value {
-            Scalar::Text(s) => s.len(),
-            Scalar::Wide(_) => 72,
-            Scalar::Int(n) => n.bits().div_ceil(8) as usize,
-            Scalar::Real(q) => (q.numer().bits() + q.denom().bits()).div_ceil(8) as usize,
-        };
+        let bytes = value.bytes();
         // Decimal output for a very large integer also costs work when
         // thousands of aliases reuse a single memoized initializer.
         if matches!(value.value, Scalar::Int(_) | Scalar::Real(_)) {
@@ -300,44 +304,160 @@ impl Evaluator<'_, '_> {
         Some(value)
     }
 
-    fn base<'b>(&'b self, mut ty: &'b str) -> Option<&'b str> {
+    fn base<'b>(&'b mut self, ty: &'b str) -> Option<&'b str> {
+        if let Some(base) = generic::basic(ty) {
+            return Some(base);
+        }
+        // A chain of unary operators on one named type needs a single
+        // type walk, even when the underlying definition is far away.
+        if let Some(base) = self.bases.get(ty) {
+            return *base;
+        }
+        let (key, _) = self.db.generic.bases.get_key_value(ty)?;
+        let mut ty = key.as_str();
         let mut path = super::TypePath::default();
-        loop {
+        let found = loop {
             if let Some(b) = generic::basic(ty) {
-                return Some(b);
+                break Some(b);
             }
-            let parent = self.db.generic.bases.get(ty)?;
+            let Some(parent) = self.db.generic.bases.get(ty) else {
+                break None;
+            };
             if !path.visit(ty, &[]) {
-                return None;
+                break None;
             }
             ty = parent
                 .rsplit_once('.')
                 .map_or(parent.as_str(), |(_, id)| id);
+        };
+        self.bases.insert(key, found);
+        found
+    }
+
+    // The operator stack stores suspended left operands. Parentheses stop
+    // reduction, so a conversion rounds exactly when its group closes.
+    fn expression(&mut self, def: Definition<'_>) -> Option<Constant> {
+        enum Frame<'a> {
+            Unary(&'a str),
+            Group(&'a str),
+            Binary(&'a str, u8, Constant),
+        }
+        let f = def.file;
+        let mut i = def.start;
+        let mut stack = Vec::new();
+        let mut saved = 0usize;
+        let mut current = None;
+        loop {
+            self.budget.charge(1)?;
+            // Count both frame storage and the dynamic size of suspended
+            // values, e.g. a repeated reference to a large string.
+            if stack.len() * size_of::<Frame>() + saved > STORAGE_LIMIT {
+                return None;
+            }
+            let Some(mut value): Option<Constant> = current.take() else {
+                if i >= def.end {
+                    return None;
+                }
+                // A conversion's type may itself be parenthesized, e.g.
+                // ((Kind))(3). Only peel wrappers followed by an argument.
+                let mut head = i;
+                let mut end = i + 1;
+                if f.text(i) == "(" && f.text(f.pair(i)? + 1) == "(" {
+                    end = f.pair(i)? + 1;
+                    let mut tail = end;
+                    while f.text(head) == "(" && f.pair(head) == Some(tail - 1) {
+                        self.budget.charge(1)?;
+                        head += 1;
+                        tail -= 1;
+                    }
+                    if head + 1 != tail || !ident(f.text(head)) {
+                        return None;
+                    }
+                }
+                let token = f.text(head);
+                match token {
+                    "+" | "-" | "^" => stack.push(Frame::Unary(token)),
+                    "(" => stack.push(Frame::Group("")),
+                    _ if ident(token)
+                        && (f.text(end) == "("
+                            || (f.text(end) == "[" && self.db.aliases.contains_key(token))) =>
+                    {
+                        i = end;
+                        if f.text(i) == "[" {
+                            i = f.pair(i)? + 1;
+                            if f.text(i) != "(" {
+                                return None;
+                            }
+                        }
+                        stack.push(Frame::Group(token));
+                    }
+                    _ => {
+                        current = Some(self.atom(def, &mut i)?);
+                        continue;
+                    }
+                }
+                i += 1;
+                continue;
+            };
+            if i > def.end {
+                return None;
+            }
+            if i + 1 < def.end && f.text(i) == "," && f.text(i + 1) == ")" {
+                i += 1;
+            }
+            let op = if i == def.end { "" } else { f.text(i) };
+            let precedence = match op {
+                "+" | "-" | "|" | "^" => 1,
+                "*" | "/" | "%" | "<<" | ">>" | "&" | "&^" => 2,
+                ")" | "" => 0,
+                _ => return None,
+            };
+            while let Some(frame) = stack.last() {
+                match frame {
+                    Frame::Group(_) => break,
+                    Frame::Binary(_, p, _) if *p < precedence => break,
+                    _ => (),
+                }
+                match stack.pop()? {
+                    Frame::Unary(sign) => {
+                        self.budget.charge(1 + value.value.limbs())?;
+                        value.value = value.value.unary(
+                            sign,
+                            self.base(&value.ty),
+                            crate::go_build::word_bits(),
+                        )?;
+                    }
+                    Frame::Binary(operator, _, left) => {
+                        saved -= left.bytes();
+                        value = self.binary(left, operator, value)?;
+                    }
+                    Frame::Group(_) => unreachable!(),
+                }
+            }
+            match op {
+                "" => return stack.is_empty().then_some(value),
+                ")" => {
+                    let Frame::Group(name) = stack.pop()? else {
+                        return None;
+                    };
+                    current = Some(self.group(name, value)?);
+                }
+                _ => {
+                    saved += value.bytes();
+                    stack.push(Frame::Binary(op, precedence, value));
+                }
+            }
+            i += 1;
         }
     }
 
-    fn expression(
-        &mut self,
-        def: Definition<'_>,
-        i: &mut usize,
-        min: u8,
-        depth: usize,
-    ) -> Option<Constant> {
-        if depth > 64 || *i >= def.end {
-            return None;
-        }
+    fn atom(&mut self, def: Definition<'_>, i: &mut usize) -> Option<Constant> {
         let f = def.file;
         let at = *i;
         let token = f.text(at);
         *i += 1;
-        let mut value = match token {
-            "+" | "-" | "^" => {
-                let mut inner = self.expression(def, i, 3, depth + 1)?;
-                inner.value = inner.value.unary(token, self.base(&inner.ty))?;
-                inner
-            }
+        Some(match token {
             "iota" => Constant::untyped(Scalar::Int(def.ordinal.into())),
-            "(" => self.group(def, i, depth)?,
             _ if token.starts_with(|c: char| c.is_ascii_digit()) || token == "." => {
                 let (raw, last) = crate::goconst::number(f, at);
                 *i = last + 1;
@@ -345,7 +465,8 @@ impl Evaluator<'_, '_> {
             }
             _ if token.starts_with(['"', '`', '\'']) => {
                 let body = token.get(1..token.len().checked_sub(1)?)?;
-                if body.len() > 65536 {
+                self.budget.charge(1 + (body.len() as u64).div_ceil(8))?;
+                if body.len() > STORAGE_LIMIT {
                     return None;
                 }
                 if token.starts_with('\'') {
@@ -366,82 +487,56 @@ impl Evaluator<'_, '_> {
                     Constant::untyped(Scalar::Text(string_bytes(body)?))
                 }
             }
-            _ if ident(token)
-                && (f.text(*i) == "("
-                    || (f.text(*i) == "[" && self.db.aliases.contains_key(token))) =>
-            {
-                if f.text(*i) == "[" {
-                    *i = f.pair(*i)? + 1;
-                    if f.text(*i) != "(" {
-                        return None;
-                    }
-                }
-                *i += 1;
-                let mut arg = self.group(def, i, depth)?;
-                if token == "len" {
-                    let Scalar::Text(s) = arg.value else {
-                        return None;
-                    };
-                    Constant::untyped(Scalar::Int(s.len().into()))
-                } else {
-                    let ty = self.db.canonical(token);
-                    if !self.db.types.contains(ty) && generic::basic(ty).is_none() {
-                        return None;
-                    }
-                    if let Some(base) = self.base(ty) {
-                        arg.value = arg.value.converted(base)?;
-                    }
-                    arg.ty = ty.into();
-                    arg
-                }
+            _ => {
+                let value = self.memo[*self.defs.by_name.get(token)?]
+                    .as_ref()?
+                    .as_ref()?;
+                self.budget.charge(1 + (value.bytes() as u64).div_ceil(8))?;
+                value.clone()
             }
-            _ => self.memo[*self.defs.by_name.get(token)?]
-                .as_ref()?
-                .clone()?,
-        };
-        while *i < def.end {
-            let op = f.text(*i);
-            let precedence = match op {
-                "+" | "-" | "|" | "^" => 1,
-                "*" | "/" | "%" | "<<" | ">>" | "&" | "&^" => 2,
-                _ => break,
-            };
-            if precedence < min {
-                break;
-            }
-            *i += 1;
-            let mut rhs = self.expression(def, i, precedence + 1, depth + 1)?;
-            // Untyped operands take the other operand's type, except for
-            // shifts. A typed floating result rounds at every operation.
-            if !matches!(op, "<<" | ">>") {
-                if value.ty.is_empty() && !rhs.ty.is_empty() {
-                    if let Some(base) = self.base(&rhs.ty) {
-                        value.value = value.value.converted(base)?;
-                    }
-                    value.ty = rhs.ty;
-                } else if rhs.ty.is_empty()
-                    && let Some(base) = self.base(&value.ty)
-                {
-                    rhs.value = rhs.value.converted(base)?;
-                }
-            }
-            value.value = value.value.binary(op, rhs.value, &mut self.budget)?;
-            if let Some(base @ ("float32" | "float64")) = self.base(&value.ty) {
-                value.value = value.value.converted(base)?;
-            }
-        }
-        Some(value)
+        })
     }
 
-    fn group(&mut self, def: Definition<'_>, i: &mut usize, depth: usize) -> Option<Constant> {
-        let value = self.expression(def, i, 0, depth + 1)?;
-        if *i < def.end && def.file.text(*i) == "," {
-            *i += 1;
+    fn group(&mut self, name: &str, mut arg: Constant) -> Option<Constant> {
+        if name.is_empty() {
+            return Some(arg);
         }
-        if *i >= def.end || def.file.text(*i) != ")" {
+        if name == "len" {
+            let Scalar::Text(s) = arg.value else {
+                return None;
+            };
+            return Some(Constant::untyped(Scalar::Int(s.len().into())));
+        }
+        let ty = self.db.canonical(name);
+        if !self.db.types.contains(ty) && generic::basic(ty).is_none() {
             return None;
         }
-        *i += 1;
+        if let Some(base) = self.base(ty) {
+            arg.value = arg.value.converted(base)?;
+        }
+        arg.ty = ty.into();
+        Some(arg)
+    }
+
+    fn binary(&mut self, mut value: Constant, op: &str, mut rhs: Constant) -> Option<Constant> {
+        // Untyped operands take the other operand's type, except for
+        // shifts. A typed floating result rounds at every operation.
+        if !matches!(op, "<<" | ">>") {
+            if value.ty.is_empty() && !rhs.ty.is_empty() {
+                if let Some(base) = self.base(&rhs.ty) {
+                    value.value = value.value.converted(base)?;
+                }
+                value.ty = rhs.ty;
+            } else if rhs.ty.is_empty()
+                && let Some(base) = self.base(&value.ty)
+            {
+                rhs.value = rhs.value.converted(base)?;
+            }
+        }
+        value.value = value.value.binary(op, rhs.value, &mut self.budget)?;
+        if let Some(base @ ("float32" | "float64")) = self.base(&value.ty) {
+            value.value = value.value.converted(base)?;
+        }
         Some(value)
     }
 }

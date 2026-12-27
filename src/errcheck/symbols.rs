@@ -1,7 +1,9 @@
 //! Package names, result slots, field types and promoted methods.
 //! Only inspect source already present on disk. Bodies of imported functions
 //! are skipped and never interpreted.
-use super::syntax::{Expr, Source, Step, callback, end_of, ident, spans, specs};
+use super::syntax::{
+    Expr, MAX_OPERAND_BYTES, MAX_OPERANDS, Source, Step, callback, end_of, ident, spans, specs,
+};
 use super::{File, HashMap, Path};
 mod generics;
 mod promotion;
@@ -262,13 +264,32 @@ pub(crate) struct Value {
     pub signature: Option<Signature>,
 }
 
-// Scope copies share Arc-backed argument slices. Their elements stay alive
-// in the root expression or the package index for the duration of resolve.
-// Include depth because it limits how far member lookup can descend.
+#[derive(Clone, Eq, PartialEq, Hash)]
+enum Dependency {
+    // The root expression and package index keep these shared Arc-backed
+    // operands alive for this resolution. Never reuse this cache across calls.
+    Input(*const Expr),
+    Binding(String),
+}
+
 #[derive(Default)]
 struct Evaluation {
-    operands: HashMap<(*const Expr, usize), Option<String>>,
+    operands: HashMap<Dependency, String>,
+    needed: Option<(Dependency, Expr)>,
     visits: usize,
+}
+
+impl Evaluation {
+    fn get(&mut self, key: Dependency, expr: &Expr) -> Option<String> {
+        if expr.steps.is_empty() {
+            return Some(expr.base.clone());
+        }
+        if let Some(ty) = self.operands.get(&key) {
+            return Some(ty.clone());
+        }
+        self.needed = Some((key, expr.clone()));
+        None
+    }
 }
 
 impl<'a> Project<'a> {
@@ -443,7 +464,6 @@ impl<'a> Project<'a> {
         ty: &str,
         name: &str,
         inputs: Option<&[Expr]>,
-        depth: usize,
         eval: &mut Evaluation,
     ) -> Option<Value> {
         let (name, explicit) = parts(name);
@@ -485,15 +505,8 @@ impl<'a> Project<'a> {
                     if !bindings.needs(pattern) {
                         continue;
                     }
-                    let key = (std::ptr::from_ref(input), depth);
-                    let actual = if let Some(ty) = eval.operands.get(&key) {
-                        ty.clone()
-                    } else {
-                        let ty = self.evaluate(input, depth + 1, eval).map(|v| v.ty);
-                        eval.operands.insert(key, ty.clone());
-                        ty
-                    };
-                    if let Some(actual) = actual {
+                    let actual = eval.get(Dependency::Input(std::ptr::from_ref(input)), input)?;
+                    if !actual.is_empty() {
                         bindings.infer(pattern, actual, |t| self.expand(t, true));
                     }
                 }
@@ -514,7 +527,7 @@ impl<'a> Project<'a> {
             })
         } else if let Some(mut expr) = api.values.get(&key).cloned() {
             expr.base = bindings.apply(&expr.base);
-            let mut ty = self.evaluate(&expr, depth + 1, eval)?.ty;
+            let mut ty = eval.get(Dependency::Binding(key), &expr)?;
             if package && !explicit.is_empty() {
                 ty = self.indexed(ty)?;
             }
@@ -539,11 +552,42 @@ impl<'a> Project<'a> {
         Some(list(args).nth(1)?.to_owned())
     }
 
-    fn evaluate(&mut self, expr: &Expr, depth: usize, eval: &mut Evaluation) -> Option<Value> {
-        if depth > super::syntax::MAX_OPERAND_DEPTH || eval.visits >= super::syntax::MAX_OPERANDS {
-            return None;
+    // Resolve demands in postorder. A parent resumes with cached operand
+    // types. This also breaks cycles through package-level initializers.
+    fn evaluate(&mut self, root: &Expr, eval: &mut Evaluation) -> Option<Value> {
+        let mut stack = Vec::<(Dependency, Expr)>::new();
+        let mut active = HashSet::new();
+        let mut bytes = MAX_OPERAND_BYTES;
+        let mut work = MAX_OPERAND_BYTES;
+        eval.visits = 1;
+        loop {
+            let node = stack.last().map_or(root, |(_, expr)| expr);
+            // Charge retries as well as distinct visits for wide generic calls.
+            let arity = match node.steps.first() {
+                Some(Step::Arguments(args)) => args.0.len(),
+                _ => 0,
+            };
+            work = work.checked_sub(1 + node.steps.len() + arity)?;
+            let result = self.evaluate_ready(node, eval);
+            if let Some((key, expr)) = eval.needed.take() {
+                if eval.visits >= MAX_OPERANDS || !active.insert(key.clone()) {
+                    return None;
+                }
+                bytes = bytes.checked_sub(expr.storage())?;
+                eval.visits += 1;
+                stack.push((key, expr));
+            } else if let Some((key, _)) = stack.pop() {
+                active.remove(&key);
+                let ty = result.map(|v| v.ty).unwrap_or_default();
+                bytes = bytes.checked_sub(ty.len())?;
+                eval.operands.insert(key, ty);
+            } else {
+                return result;
+            }
         }
-        eval.visits += 1;
+    }
+
+    fn evaluate_ready(&mut self, expr: &Expr, eval: &mut Evaluation) -> Option<Value> {
         let mut ty = expr.base.clone();
         let mut signature = None;
         let mut inputs: &[Expr] = &[];
@@ -551,12 +595,18 @@ impl<'a> Project<'a> {
             signature = None;
             match step {
                 Step::Arguments(args) => {
-                    inputs = args;
+                    inputs = &args.0;
                     continue;
                 }
                 Step::Address => ty.insert(0, '*'),
+                Step::Dereference => {
+                    if !ty.starts_with('*') {
+                        ty = self.unalias(ty);
+                    }
+                    ty = ty.strip_prefix('*')?.to_owned();
+                }
                 Step::Index => ty = self.indexed(ty)?,
-                Step::Field(name) => ty = self.member(&ty, name, None, depth, eval)?.ty,
+                Step::Field(name) => ty = self.member(&ty, name, None, eval)?.ty,
                 Step::Call(name, n) => {
                     let v = if name.is_empty() {
                         Value {
@@ -564,7 +614,7 @@ impl<'a> Project<'a> {
                             signature: None,
                         }
                     } else {
-                        self.member(&ty, name, Some(inputs), depth, eval)?
+                        self.member(&ty, name, Some(inputs), eval)?
                     };
                     inputs = &[];
                     let sig = if let Some(sig) = v.signature {
@@ -598,7 +648,7 @@ impl<'a> Project<'a> {
 
     pub fn resolve(&mut self, expr: &Expr) -> Value {
         let mut v = self
-            .evaluate(expr, 0, &mut Evaluation::default())
+            .evaluate(expr, &mut Evaluation::default())
             .unwrap_or_default();
         v.ty = self.unalias(v.ty);
         v
@@ -870,7 +920,7 @@ var work map[string][]func()(int,error)"#;
     }
 
     #[test]
-    fn nested_callback_parsing_stops_at_a_fixed_depth() {
+    fn nested_callback_parsing_respects_the_type_size_budget() {
         let d = format!("package p; var task {}int", "func() ".repeat(3000));
         assert!(inspect(&d, "task").ty.len() < 1024);
         let d = format!(
@@ -941,6 +991,42 @@ func process(e error, idx int, local []func()int) {
     }
 
     #[test]
+    fn unary_operands_bind_right_to_left_around_groups_and_selectors() {
+        let src = r#"package p
+
+func Echo[T any](v T) T { return v }
+
+type Item struct {
+	Value *error
+}
+
+type Reference = *error
+
+func Check(e error, p *error, pp **error, item *Item, alias Reference, n *uint) {
+	Echo(*p)
+	Echo(**pp)
+	Echo(*&e)
+	Echo(&*p)
+	Echo(*(*pp))
+	Echo(*&*p)
+	Echo(*item.Value)
+	Echo(*(*item).Value)
+	Echo(*alias)
+	Echo(*&p)
+}"#;
+        let mut out = vec![];
+        super::super::check(&File::parse(src).unwrap(), &mut out);
+        assert_eq!(
+            out.iter().map(|d| d.line).collect::<Vec<_>>(),
+            [12, 13, 14, 16, 17, 18, 19, 20]
+        );
+        let defs = "package p;func Echo[T any](v T)T{return v};var n *uint";
+        assert_eq!(inspect(defs, "Echo(*n)").ty, "uint");
+        assert_eq!(inspect(defs, "Echo(&*n)").ty, "*uint");
+        assert_eq!(inspect(defs, "Echo(*&n)").ty, "*uint");
+    }
+
+    #[test]
     fn shared_generic_operands_are_evaluated_once_per_level() {
         let f = File::parse("package p; func Pick[A,B,C any](a A,b B,c C) A {return a}").unwrap();
         let mut project = Project::new(Path::new(""), "p");
@@ -948,13 +1034,28 @@ func process(e error, idx int, local []func()int) {
         let call = File::parse("Pick(x,x,x)").unwrap();
         let source = Source::new(&call, "p");
         let mut scope = Scope::from([("x".into(), Expr::ty("error".into()))]);
-        for _ in 0..16 {
+        for _ in 0..128 {
             let expr = source.expr(0, call.tokens.len(), std::slice::from_ref(&scope));
             scope.insert("x".into(), expr);
         }
         let mut eval = Evaluation::default();
-        let value = project.evaluate(&scope["x"], 0, &mut eval).unwrap();
+        let value = project.evaluate(&scope["x"], &mut eval).unwrap();
         assert_eq!(value.ty, "error");
-        assert!(eval.visits <= 1 + 3 * 16);
+        assert!(eval.visits <= 1 + 3 * 128);
+    }
+
+    #[test]
+    fn deeply_nested_calls_globals_and_cycles_use_a_bounded_worklist() {
+        let mut d = String::from("package p;func Relay[T any](v T)T{return v};var v0 error;");
+        for i in 1..=100 {
+            d.push_str(&format!("var v{i} = Relay(v{});", i - 1));
+        }
+        d.push_str("var other uint; var a=Relay(b); var b=Relay(a)");
+        let nested =
+            |name: &str, depth| format!("{}{}{}", "Relay(".repeat(depth), name, ")".repeat(depth));
+        assert_eq!(inspect(&d, &nested("v100", 512)).ty, "error");
+        assert_eq!(inspect(&d, &nested("other", 512)).ty, "uint");
+        assert!(inspect(&d, "a").ty.is_empty());
+        assert_ne!(inspect(&d, &nested("v0", 4000)).ty, "error");
     }
 }

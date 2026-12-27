@@ -16,30 +16,33 @@ pub(super) const PREFER: &str = "TLS PreferServerCipherSuites set to false.";
 pub(super) const MAY_PREFER: &str = "TLS PreferServerCipherSuites may be set to false.";
 pub(super) const MAY_SKIP: &str = "TLS InsecureSkipVerify may be set to true.";
 
-struct Source<'a> {
-    f: &'a File<'a>,
-    globals: HashMap<&'a str, usize>,
+pub(super) struct Source<'a> {
+    pub(super) f: &'a File<'a>,
+    globals: HashMap<&'a str, (usize, bool)>,
 }
 
 impl<'a> Source<'a> {
-    fn new(f: &'a File<'a>) -> Self {
+    pub(super) fn new(f: &'a File<'a>) -> Self {
         let mut globals = HashMap::new();
         let mut i = 0;
         while i < f.tokens.len() {
             if matches!(f.text(i), "const" | "var") {
                 for start in specs(f, i + 1) {
-                    globals.insert(f.text(start), start);
+                    globals.insert(f.text(start), (start, f.text(i) == "var"));
                 }
             }
             i = f.pair(i).filter(|&j| j > i).unwrap_or(i) + 1;
         }
         Self { f, globals }
     }
-    fn declaration(&self, i: usize) -> Option<usize> {
+    pub(super) fn declaration(&self, i: usize) -> Option<usize> {
         let name = self.f.text(i);
-        binding(self.f, name, i).or_else(|| self.globals.get(name).copied())
+        binding(self.f, name, i).or_else(|| self.globals.get(name).map(|g| g.0))
     }
-    fn init(&self, at: usize) -> usize {
+    pub(super) fn global_var(&self, i: usize) -> bool {
+        self.globals.get(self.f.text(i)).is_some_and(|g| g.1)
+    }
+    pub(super) fn init(&self, at: usize) -> usize {
         let f = self.f;
         if ident(f.text(at))
             && let Some(i) = self.declaration(at)
@@ -103,10 +106,17 @@ impl<'a> Source<'a> {
         }
         let open = recv + 3;
         let &(a, b) = arguments(f, open).first()?;
+        let pattern = self.string(a, b + 1)?;
+        (!pattern.is_empty()
+            && matches!(pattern.trim(), "" | "/" | "*" | "/*" | "/**" | ".*" | "/.*"))
+        .then_some(open)
+    }
+    pub(super) fn string(&self, start: usize, end: usize) -> Option<String> {
+        let f = self.f;
         let mut pattern = String::new();
         // Charge each expanded token, including repeated references in concatenations.
         let mut pending = Vec::new();
-        pending.push(a..b + 1);
+        pending.push(start..end);
         let mut budget = f.tokens.len();
         let mut bytes = f.src.len();
         while let Some(range) = pending.last_mut() {
@@ -133,9 +143,7 @@ impl<'a> Source<'a> {
                 )?)
             }
         }
-        (!pattern.is_empty()
-            && matches!(pattern.trim(), "" | "/" | "*" | "/*" | "/**" | ".*" | "/.*"))
-        .then_some(open)
+        Some(pattern)
     }
 }
 

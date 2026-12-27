@@ -509,6 +509,15 @@ fn main() -> io::Result<()> {
     fixture("deepcalls", 8)?;
     fixture("configpolicy", 38)?;
     fixture_in("configpolicy", 27, "off", "filter.yml")?;
+    fixture("nestedargs", 3)?;
+    fixture("deepsignature", 4)?;
+    fixture("constexpr", 4)?;
+    fixture("callpolicy", 38)?;
+    fixture_in("callpolicy", 33, "off", "filter.yml")?;
+    fixture("inputpolicy", 16)?;
+    fixture("archivepolicy", 11)?;
+    fixture("walkpolicy", 3)?;
+    fixture("httppolicy", 4)?;
     for (path, checks) in selected {
         compare_modules(path, checks, diff)?;
     }

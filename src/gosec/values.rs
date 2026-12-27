@@ -13,7 +13,8 @@ fn word(ty: &str) -> bool {
 
 fn limits(ty: &str) -> Option<(i128, i128)> {
     let width = if word(ty) {
-        usize::BITS
+        // gosec v2.29 models platform integers as 64-bit, including on 32-bit targets.
+        64u32
     } else {
         let bits = ty
             .trim_start_matches('u')

@@ -1,6 +1,7 @@
 //! Token-level type and selector parsing. Unknown expressions have no inferred type.
 use super::{File, HashMap};
-use std::{borrow::Cow, sync::Arc};
+use std::sync::Arc;
+mod signatures;
 pub(crate) type Scope = HashMap<String, Expr>;
 
 #[derive(Default, Clone)]
@@ -15,12 +16,44 @@ pub(crate) enum Step {
     Call(String, usize),
     // Only package functions can infer their own type parameters. Keep
     // candidate operands lazy and share them when a binding is copied.
-    Arguments(Arc<[Expr]>),
+    Arguments(Arc<Operands>),
     Index,
     Address,
+    Dereference,
+}
+
+pub(crate) struct Operands(pub(super) Vec<Expr>);
+
+// Releasing the last binding can also release a long chain of operands.
+// Drain uniquely owned descendants iteratively, leaving shared nodes alone.
+impl Drop for Operands {
+    fn drop(&mut self) {
+        let mut work = std::mem::take(&mut self.0);
+        while let Some(expr) = work.pop() {
+            for step in expr.steps {
+                if let Step::Arguments(args) = step
+                    && let Some(mut children) = Arc::into_inner(args)
+                {
+                    work.append(&mut children.0);
+                }
+            }
+        }
+    }
 }
 
 impl Expr {
+    pub(super) fn storage(&self) -> usize {
+        self.base.len()
+            + std::mem::size_of_val(self.steps.as_slice())
+            + self
+                .steps
+                .iter()
+                .map(|step| match step {
+                    Step::Field(s) | Step::Call(s, _) => s.len(),
+                    _ => 0,
+                })
+                .sum::<usize>()
+    }
     pub fn ty(ty: String) -> Self {
         Self {
             base: ty,
@@ -162,8 +195,8 @@ pub(crate) struct Func {
 }
 
 pub(crate) const MAX_TYPE_BYTES: usize = 16_384;
-pub(super) const MAX_OPERAND_DEPTH: usize = 20;
 pub(super) const MAX_OPERANDS: usize = 2048;
+pub(super) const MAX_OPERAND_BYTES: usize = 256 * 1024;
 const MAX_EXPR_BYTES: usize = 64 * 1024;
 
 // Keep both lists bracketed so a callback returning a tuple occupies one
@@ -218,17 +251,10 @@ impl<'a> Source<'a> {
         Self { f, pkg, imports }
     }
 
-    pub fn ty(&self, i: usize) -> (String, usize) {
-        self.type_at(i, 0)
-    }
-
-    fn type_args(&self, open: usize, depth: usize) -> String {
-        if depth >= 16 {
-            return String::new();
-        }
+    fn type_args(&self, open: usize) -> String {
         let mut args = String::from("[");
         for (n, (a, b)) in spans(self.f, open, false).into_iter().enumerate() {
-            let (ty, end) = self.type_at(a, depth + 1);
+            let (ty, end) = self.ty(a);
             if args.len() + ty.len() + 2 > MAX_TYPE_BYTES {
                 return String::new();
             }
@@ -243,67 +269,7 @@ impl<'a> Source<'a> {
         args
     }
 
-    fn type_at(&self, mut i: usize, depth: usize) -> (String, usize) {
-        if depth >= 16 {
-            return (String::new(), i);
-        }
-        // Generic arguments and map elements are linear token sequences.
-        // Only callbacks recurse into declarations with grouped parameters.
-        enum Frame {
-            Arguments(usize),
-            MapKey(usize),
-            MapValue,
-        }
-        let mut pending = Vec::new();
-        let mut ty = String::new();
-        loop {
-            let (atom, next) = self.type_atom(i, depth);
-            if atom.is_empty() || ty.len() + atom.len() + pending.len() > MAX_TYPE_BYTES {
-                return (String::new(), next);
-            }
-            ty.push_str(&atom);
-            i = next;
-            if self.f.text(i) == "[" {
-                let close = self.f.pair(i).unwrap();
-                let map = atom.trim_start_matches(['*', '[', ']']) == "map";
-                pending.push(if map {
-                    Frame::MapKey(close)
-                } else {
-                    Frame::Arguments(close)
-                });
-                ty.push('[');
-                i += 1;
-                continue;
-            }
-            loop {
-                match pending.pop() {
-                    None => return (ty, i),
-                    Some(Frame::MapValue) => ty.push(']'),
-                    Some(Frame::MapKey(close)) if i == close => {
-                        ty.push(',');
-                        pending.push(Frame::MapValue);
-                        i += 1;
-                        break;
-                    }
-                    Some(Frame::Arguments(close))
-                        if i == close || i + 1 == close && self.f.text(i) == "," =>
-                    {
-                        ty.push(']');
-                        i = close + 1;
-                    }
-                    Some(Frame::Arguments(close)) if i < close && self.f.text(i) == "," => {
-                        ty.push(',');
-                        pending.push(Frame::Arguments(close));
-                        i += 1;
-                        break;
-                    }
-                    _ => return (String::new(), i),
-                }
-            }
-        }
-    }
-
-    fn type_atom(&self, mut i: usize, depth: usize) -> (String, usize) {
+    fn type_atom(&self, mut i: usize) -> (String, usize) {
         let f = self.f;
         let mut ty = String::new();
         loop {
@@ -320,6 +286,26 @@ impl<'a> Source<'a> {
                     ty.push_str("map");
                     return (ty, i + 1);
                 }
+                "<-" if f.text(i + 1) == "chan" => {
+                    ty.push_str("<-chan:");
+                    i += 2;
+                }
+                "chan" => {
+                    let send = f.text(i + 1) == "<-";
+                    ty.push_str(if send { "chan<-:" } else { "chan:" });
+                    i += 1 + usize::from(send);
+                }
+                "struct" | "interface" if f.text(i + 1) == "{" => {
+                    // Consume the entire anonymous type, including any method
+                    // signatures. Distinct nonempty shapes are not interchangeable.
+                    let close = f.pair(i + 1).unwrap();
+                    if close != i + 2 {
+                        return (String::new(), close + 1);
+                    }
+                    ty.push_str(f.text(i));
+                    ty.push_str("{}");
+                    return (ty, close + 1);
+                }
                 "[" => {
                     ty.push_str("[]");
                     i = f.pair(i).unwrap() + 1;
@@ -329,34 +315,8 @@ impl<'a> Source<'a> {
         }
         let head = f.text(i);
         if head == "func" && f.text(i + 1) == "(" {
-            // A returned function continues the same type. Append the input
-            // lists once and close all outputs after reading the leaf result.
-            let mut pending = 0;
-            loop {
-                let inputs = self.fields_at(i + 1, depth + 1);
-                ty.push_str("fn:[in[");
-                for (n, (_, input)) in inputs.into_iter().enumerate() {
-                    if n > 0 {
-                        ty.push(',');
-                    }
-                    ty.push_str(&input);
-                }
-                ty.push_str("],out[");
-                pending += 1;
-                i = f.pair(i + 1).unwrap() + 1;
-                if ty.len() + 2 * pending > MAX_TYPE_BYTES {
-                    return (String::new(), i);
-                }
-                if f.text(i) != "func" || f.text(i + 1) != "(" || newline(f, i) {
-                    break;
-                }
-            }
-            let (results, end) = self.results_at(i, depth + 1);
-            ty.push_str(&results.join(","));
-            for _ in 0..pending {
-                ty.push_str("]]");
-            }
-            return (ty, end);
+            ty.push_str("fn:[in[");
+            return (ty, i + 1);
         }
         if !ident(head)
             || matches!(
@@ -408,65 +368,19 @@ impl<'a> Source<'a> {
         (ty, i + 1)
     }
 
-    // A single identifier is an unnamed parameter unless it belongs to a
-    // grouped declaration like "a, b *T".
-    pub fn fields(&self, open: usize) -> Vec<(&'a str, String)> {
-        self.fields_at(open, 0)
-    }
-
-    fn fields_at(&self, open: usize, depth: usize) -> Vec<(&'a str, String)> {
-        let f = self.f;
-        let mut result = Vec::new();
-        let mut shared = String::new();
-        let mut expanded = 0;
-        for (i, end) in spans(f, open, false).into_iter().rev() {
-            let named = ident(f.text(i))
-                && i + 1 < end
-                && !matches!(f.text(i), "func" | "map" | "chan" | "interface" | "struct")
-                && f.text(i + 1) != "."
-                && !(f.text(i + 1) == "[" && f.pair(i + 1) == Some(end - 1));
-            let (name, ty) = if named {
-                shared = self.type_at(i + 1, depth).0;
-                (f.text(i), Cow::Borrowed(shared.as_str()))
-            } else if i + 1 == end && !shared.is_empty() {
-                (f.text(i), Cow::Borrowed(shared.as_str()))
-            } else {
-                shared.clear();
-                ("", Cow::Owned(self.type_at(i, depth).0))
-            };
-            // Nested groups such as func(a,b,c func(x,y,z ...)) multiply
-            // when written out. Preserve nonempty arity but stop expanding.
-            expanded += ty.len() + 1;
-            if expanded > MAX_TYPE_BYTES {
-                return vec![("", String::new())];
-            }
-            result.push((name, ty.into_owned()));
-        }
-        result.reverse();
-        result
-    }
-
     pub fn value_type(&self, i: usize) -> String {
         self.ty(i).0
     }
 
     pub fn results(&self, i: usize) -> (Vec<String>, usize) {
-        self.results_at(i, 0)
-    }
-
-    fn results_at(&self, i: usize, depth: usize) -> (Vec<String>, usize) {
         let f = self.f;
         if f.text(i) == "(" {
-            let types = self
-                .fields_at(i, depth)
-                .into_iter()
-                .map(|(_, ty)| ty)
-                .collect();
+            let types = self.fields(i).into_iter().map(|(_, ty)| ty).collect();
             (types, f.pair(i).unwrap() + 1)
         } else if matches!(f.text(i), "" | "{" | ";" | "}") || newline(f, i) {
             (Vec::new(), i)
         } else {
-            let (ty, end) = self.type_at(i, depth);
+            let (ty, end) = self.ty(i);
             (vec![ty], end)
         }
     }
@@ -512,10 +426,11 @@ impl<'a> Source<'a> {
         let Some(open) = args else { return root };
         // Parse operand lists iteratively. No recursive descent through
         // nested calls, and no extra work beyond the evaluator's budget.
-        let mut pending = vec![(&mut root, open, 0)];
+        let mut pending = vec![(&mut root, open)];
         let mut left = MAX_OPERANDS;
-        while let Some((parent, open, depth)) = pending.pop() {
-            if depth >= MAX_OPERAND_DEPTH || left == 0 || parent.steps.is_empty() {
+        let mut bytes = MAX_OPERAND_BYTES;
+        while let Some((parent, open)) = pending.pop() {
+            if left == 0 || parent.steps.is_empty() {
                 continue;
             }
             let fields = spans(self.f, open, false);
@@ -524,22 +439,26 @@ impl<'a> Source<'a> {
             }
             left -= fields.len();
             let mut nested = Vec::new();
-            let args = fields
-                .into_iter()
-                .map(|(a, b)| {
-                    let mut child = None;
-                    let expr = self.operand(a, b, scopes, &mut child);
-                    nested.push(child);
-                    expr
-                })
-                .collect();
-            parent.steps.insert(0, Step::Arguments(args));
+            let mut args = Vec::with_capacity(fields.len());
+            for (a, b) in fields {
+                let mut child = None;
+                let expr = self.operand(a, b, scopes, &mut child);
+                let Some(left) = bytes.checked_sub(expr.storage()) else {
+                    return Expr::default();
+                };
+                bytes = left;
+                nested.push(child);
+                args.push(expr);
+            }
+            parent
+                .steps
+                .insert(0, Step::Arguments(Arc::new(Operands(args))));
             if let Step::Arguments(args) = &mut parent.steps[0]
                 && let Some(items) = Arc::get_mut(args)
             {
-                for (item, open) in items.iter_mut().zip(nested) {
+                for (item, open) in items.0.iter_mut().zip(nested) {
                     if let Some(open) = open {
-                        pending.push((item, open, depth + 1));
+                        pending.push((item, open));
                     }
                 }
             }
@@ -571,12 +490,13 @@ impl<'a> Source<'a> {
     ) -> Expr {
         let f = self.f;
         let mut groups = vec![];
-        let mut address;
+        let mut unary;
         loop {
-            address = f.text(i) == "&";
+            let start = i;
             while i < end && matches!(f.text(i), "&" | "*") {
                 i += 1;
             }
+            unary = start..i;
             if i >= end {
                 return Expr::default();
             }
@@ -587,7 +507,7 @@ impl<'a> Source<'a> {
             if close >= end {
                 return Expr::default();
             }
-            groups.push((end, address));
+            groups.push((end, unary));
             i += 1;
             end = close;
         }
@@ -622,29 +542,28 @@ impl<'a> Source<'a> {
         };
         // Charge existing variable chains and every group to the same
         // expression budget. Shared operand arrays are charged separately.
-        let mut remaining = MAX_EXPR_BYTES
-            .saturating_sub(std::mem::size_of_val(expr.steps.as_slice()))
-            .saturating_sub(expr.base.len());
-        for step in &expr.steps {
-            if let Step::Field(name) | Step::Call(name, _) = step {
-                remaining = remaining.saturating_sub(name.len());
-            }
-        }
+        let mut remaining = MAX_EXPR_BYTES.saturating_sub(expr.storage());
         loop {
             expr = self.suffix(expr, i, end, args, &mut remaining);
-            if address {
+            // Selectors and calls bind before unary operators. Apply each
+            // group's prefixes inside out, so *&v and &*v keep their order.
+            for op in unary.rev() {
                 if remaining < std::mem::size_of::<Step>() {
                     return Expr::default();
                 }
                 remaining -= std::mem::size_of::<Step>();
-                expr.steps.push(Step::Address);
+                expr.steps.push(if f.text(op) == "&" {
+                    Step::Address
+                } else {
+                    Step::Dereference
+                });
             }
-            let Some((outer, addr)) = groups.pop() else {
+            let Some((outer, prefix)) = groups.pop() else {
                 return expr;
             };
             i = end + 1;
             end = outer;
-            address = addr;
+            unary = prefix;
         }
     }
 
@@ -696,7 +615,7 @@ impl<'a> Source<'a> {
                 // F[T] may be passed as a value. A package variable a[i]
                 // has the same spelling, so defer that decision to lookup.
                 if next == end || f.text(next) == "(" {
-                    let args = self.type_args(i, 0);
+                    let args = self.type_args(i);
                     if args != "[]" && !args.is_empty() {
                         call.push_str(&args);
                         i = next;
