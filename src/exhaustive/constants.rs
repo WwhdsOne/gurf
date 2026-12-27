@@ -32,6 +32,7 @@ struct Definition<'a> {
     start: usize,
     end: usize,
     ordinal: usize,
+    implicit: bool,
     ignored: bool,
 }
 
@@ -92,19 +93,25 @@ impl<'a> Declarations<'a> {
                     } else {
                         ""
                     };
-                    (ty, eq + 1, stop)
+                    // An omitted initializer reuses these same token spans.
+                    // Split the right-hand side only once, even when a long
+                    // expression is repeated by thousands of iota specs.
+                    let mut ranges = Vec::new();
+                    let mut start = eq + 1;
+                    while start < stop {
+                        let mut tail = start;
+                        while tail < stop && f.text(tail) != "," {
+                            tail = f.pair(tail).filter(|&n| n > tail).unwrap_or(tail) + 1;
+                        }
+                        ranges.push((start, tail));
+                        start = tail + 1;
+                    }
+                    (ty, ranges)
                 });
             }
-            if let Some((declared, mut start, limit)) = previous {
+            if let Some((declared, ref ranges)) = previous {
                 let ignore_spec = ignored || directives(f, i).ignore;
-                for j in (i..=last).step_by(2) {
-                    if start >= limit {
-                        break;
-                    }
-                    let mut tail = start;
-                    while tail < limit && f.text(tail) != "," {
-                        tail = f.pair(tail).filter(|&n| n > tail).unwrap_or(tail) + 1;
-                    }
+                for (j, &(start, end)) in (i..=last).step_by(2).zip(ranges) {
                     let name = f.text(j);
                     if name != "_" && ident(name) && !self.by_name.contains_key(name) {
                         self.by_name.insert(name, self.list.len());
@@ -113,12 +120,12 @@ impl<'a> Declarations<'a> {
                             name,
                             declared,
                             start,
-                            end: tail,
+                            end,
                             ordinal,
+                            implicit: start < j,
                             ignored: ignore_spec,
                         });
                     }
-                    start = tail + 1;
                 }
             }
             if !grouped {
@@ -135,6 +142,7 @@ impl<'a> Declarations<'a> {
             db,
             memo: vec![None; self.list.len()],
             bases: HashMap::new(),
+            literals: HashMap::new(),
             byte_budget: STORAGE_LIMIT,
             budget: Budget::default(),
         };
@@ -250,10 +258,11 @@ struct Evaluator<'a, 's> {
     // None = unseen. Some(None) = visiting or not evaluable.
     memo: Vec<Option<Option<Constant>>>,
     bases: HashMap<&'s str, Option<&'s str>>,
+    literals: HashMap<&'a str, Scalar>,
     byte_budget: usize,
     budget: Budget,
 }
-impl Evaluator<'_, '_> {
+impl<'a> Evaluator<'a, '_> {
     fn resolve(&mut self, root: usize) {
         if self.memo[root].is_some() {
             return;
@@ -284,7 +293,7 @@ impl Evaluator<'_, '_> {
         }
     }
 
-    fn evaluate(&mut self, def: Definition<'_>) -> Option<Constant> {
+    fn evaluate(&mut self, def: Definition<'a>) -> Option<Constant> {
         let mut value = self.expression(def)?;
         if !def.declared.is_empty() {
             value.ty = self.db.canonical(def.declared).into();
@@ -336,7 +345,7 @@ impl Evaluator<'_, '_> {
 
     // The operator stack stores suspended left operands. Parentheses stop
     // reduction, so a conversion rounds exactly when its group closes.
-    fn expression(&mut self, def: Definition<'_>) -> Option<Constant> {
+    fn expression(&mut self, def: Definition<'a>) -> Option<Constant> {
         enum Frame<'a> {
             Unary(&'a str),
             Group(&'a str),
@@ -451,7 +460,25 @@ impl Evaluator<'_, '_> {
         }
     }
 
-    fn atom(&mut self, def: Definition<'_>, i: &mut usize) -> Option<Constant> {
+    // Reuse only the literal, never the entire expression: each implicit
+    // declaration evaluates iota with its own ordinal. Count cache storage
+    // alongside memoized declarations and charge work for hashing/copying.
+    fn repeated_number(&mut self, raw: &'a str) -> Option<Scalar> {
+        self.budget.charge(1 + (raw.len() as u64).div_ceil(8))?;
+        if let Some(n) = self.literals.get(raw) {
+            self.budget.charge(1 + n.limbs())?;
+            return Some(n.clone());
+        }
+        let n = Scalar::number(raw, &mut self.budget)?;
+        let cost = size_of::<(&str, Scalar)>() + n.limbs() as usize * 8;
+        if let Some(left) = self.byte_budget.checked_sub(cost) {
+            self.byte_budget = left;
+            self.literals.insert(raw, n.clone());
+        }
+        Some(n)
+    }
+
+    fn atom(&mut self, def: Definition<'a>, i: &mut usize) -> Option<Constant> {
         let f = def.file;
         let at = *i;
         let token = f.text(at);
@@ -461,7 +488,11 @@ impl Evaluator<'_, '_> {
             _ if token.starts_with(|c: char| c.is_ascii_digit()) || token == "." => {
                 let (raw, last) = crate::goconst::number(f, at);
                 *i = last + 1;
-                Constant::untyped(Scalar::number(raw, &mut self.budget)?)
+                Constant::untyped(if def.implicit {
+                    self.repeated_number(raw)?
+                } else {
+                    Scalar::number(raw, &mut self.budget)?
+                })
             }
             _ if token.starts_with(['"', '`', '\'']) => {
                 let body = token.get(1..token.len().checked_sub(1)?)?;

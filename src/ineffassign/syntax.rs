@@ -109,7 +109,7 @@ pub(super) fn signature(f: &File<'_>, i: usize) -> Option<Signature> {
     None
 }
 
-pub(super) fn parameters(f: &File<'_>, open: usize) -> Vec<usize> {
+pub(crate) fn parameters(f: &File<'_>, open: usize) -> Vec<usize> {
     let end = f.pair(open).unwrap();
     let mut i = open + 1;
     let mut names = vec![];

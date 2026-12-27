@@ -154,7 +154,44 @@ impl Wide {
         x.checked()
     }
 
-    // Only materialize a compact value for a concrete Go integer/float.
+    // go/constant.ToInt first tests exactness, then tries reducing the
+    // precision by four bits towards zero and away from zero. The latter
+    // recovers an integer just beyond an inexact arithmetic result.
+    pub fn integer(self) -> Option<BigInt> {
+        if self.exponent().unsigned_abs() >= super::numbers::RATIONAL_BITS {
+            return None;
+        }
+        if self.shift >= 0 {
+            return Some(self.coeff << self.shift as usize);
+        }
+        let bits = self.shift.unsigned_abs();
+        if bits > PREC as u64 {
+            return None;
+        }
+        let exact = |x: &BigInt| x.trailing_zeros().is_none_or(|zeros| zeros >= bits);
+        if exact(&self.coeff) {
+            return Some(self.coeff >> bits as usize);
+        }
+        let magnitude = self.coeff.abs();
+        let mut rounded = (&magnitude >> 4usize) << 4usize;
+        if !exact(&rounded) {
+            if rounded == magnitude {
+                return None;
+            }
+            rounded += 16;
+            if !exact(&rounded) {
+                return None;
+            }
+        }
+        let result = rounded >> bits as usize;
+        Some(if self.coeff.is_negative() {
+            -result
+        } else {
+            result
+        })
+    }
+
+    // Only materialize a compact value for a concrete Go float.
     pub fn concrete(self) -> Option<BigRational> {
         if self.shift + PREC > 1024 {
             return None;

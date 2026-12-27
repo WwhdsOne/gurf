@@ -47,22 +47,32 @@ impl Flow {
         }
     }
 
-    // Walk reachable edges, then propagate reads backwards. A variable
-    // stops propagating at the nearest write on each path, including loops.
-    pub fn dead(mut self, escaped: &HashSet<usize>) -> Vec<usize> {
+    // Only reachable predecessors may contribute a live read or a phi input.
+    pub fn incoming(&self) -> (Vec<bool>, Vec<Vec<usize>>) {
         let mut incoming = vec![vec![]; self.blocks.len()];
         let mut seen = vec![false; self.blocks.len()];
         let mut stack = vec![0];
-        let mut work = vec![];
         while let Some(i) = stack.pop() {
             if std::mem::replace(&mut seen[i], true) {
                 continue;
             }
             let b = &self.blocks[i];
-            work.extend(b.live.iter().map(|&v| (i, v)));
             for &j in &b.successors {
                 incoming[j].push(i);
                 stack.push(j);
+            }
+        }
+        (seen, incoming)
+    }
+
+    // A variable stops propagating at the nearest write on each path,
+    // including loop backedges.
+    pub fn dead(mut self, escaped: &HashSet<usize>) -> Vec<usize> {
+        let (seen, incoming) = self.incoming();
+        let mut work = vec![];
+        for (i, b) in self.blocks.iter().enumerate() {
+            if seen[i] {
+                work.extend(b.live.iter().map(|&v| (i, v)));
             }
         }
         while let Some((i, var)) = work.pop() {

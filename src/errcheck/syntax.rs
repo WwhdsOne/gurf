@@ -22,19 +22,36 @@ pub(crate) enum Step {
     Dereference,
 }
 
-pub(crate) struct Operands(pub(super) Vec<Expr>);
+// A single call can pass the same binding to several type parameters. Keep
+// one stable node per binding while preserving every argument position.
+// A call with no duplicates doesn't need an indirection table.
+#[derive(Default)]
+pub(crate) struct Operands {
+    nodes: Vec<Expr>,
+    order: Vec<usize>,
+}
+
+impl Operands {
+    pub(super) fn len(&self) -> usize {
+        self.order.len().max(self.nodes.len())
+    }
+
+    pub(super) fn iter(&self) -> impl Iterator<Item = &Expr> {
+        (0..self.len()).map(|i| &self.nodes[self.order.get(i).copied().unwrap_or(i)])
+    }
+}
 
 // Releasing the last binding can also release a long chain of operands.
 // Drain uniquely owned descendants iteratively, leaving shared nodes alone.
 impl Drop for Operands {
     fn drop(&mut self) {
-        let mut work = std::mem::take(&mut self.0);
+        let mut work = std::mem::take(&mut self.nodes);
         while let Some(expr) = work.pop() {
             for step in expr.steps {
                 if let Step::Arguments(args) = step
                     && let Some(mut children) = Arc::into_inner(args)
                 {
-                    work.append(&mut children.0);
+                    work.append(&mut children.nodes);
                 }
             }
         }
@@ -117,12 +134,24 @@ pub(crate) fn default_literal(f: &File<'_>, mut start: usize, end: usize) -> Opt
 
 // Split complete argument lists or Go declarations without walking subexpressions.
 pub(crate) fn spans(f: &File<'_>, open: usize, fields: bool) -> Vec<(usize, usize)> {
+    limited_spans(f, open, fields, usize::MAX).unwrap_or_default()
+}
+
+fn limited_spans(
+    f: &File<'_>,
+    open: usize,
+    fields: bool,
+    limit: usize,
+) -> Option<Vec<(usize, usize)>> {
     let end = f.pair(open).unwrap_or(open);
     let mut out = Vec::new();
     let mut start = open + 1;
     let mut i = start;
     let sep = if fields { ";" } else { "," };
     while i < end {
+        if out.len() >= limit {
+            return None;
+        }
         if f.text(i) == sep {
             if i > start {
                 out.push((start, i));
@@ -138,7 +167,7 @@ pub(crate) fn spans(f: &File<'_>, open: usize, fields: bool) -> Vec<(usize, usiz
     if end > start {
         out.push((start, end));
     }
-    out
+    Some(out)
 }
 
 fn newline(f: &File<'_>, i: usize) -> bool {
@@ -433,14 +462,35 @@ impl<'a> Source<'a> {
             if left == 0 || parent.steps.is_empty() {
                 continue;
             }
-            let fields = spans(self.f, open, false);
-            if fields.len() > left {
+            let Some(fields) = limited_spans(self.f, open, false, left) else {
                 continue;
-            }
+            };
             left -= fields.len();
-            let mut nested = Vec::new();
-            let mut args = Vec::with_capacity(fields.len());
+            let width = fields.len();
+            let mut identifiers = HashMap::new();
+            let mut nested = Vec::with_capacity(width);
+            let mut args = Operands {
+                nodes: Vec::with_capacity(width),
+                order: Vec::new(),
+            };
             for (a, b) in fields {
+                // All names in this argument list resolve in the same scope.
+                // Never merge selectors, distinct result slots or nested calls.
+                let index = args.nodes.len();
+                if width > 1 && b == a + 1 && ident(self.f.text(a)) {
+                    let first = *identifiers.entry(self.f.text(a)).or_insert(index);
+                    if first != index {
+                        if args.order.is_empty() {
+                            args.order.reserve_exact(width);
+                            args.order.extend(0..index);
+                        }
+                        args.order.push(first);
+                        continue;
+                    }
+                }
+                if !args.order.is_empty() {
+                    args.order.push(index);
+                }
                 let mut child = None;
                 let expr = self.operand(a, b, scopes, &mut child);
                 let Some(left) = bytes.checked_sub(expr.storage()) else {
@@ -448,15 +498,13 @@ impl<'a> Source<'a> {
                 };
                 bytes = left;
                 nested.push(child);
-                args.push(expr);
+                args.nodes.push(expr);
             }
-            parent
-                .steps
-                .insert(0, Step::Arguments(Arc::new(Operands(args))));
+            parent.steps.insert(0, Step::Arguments(Arc::new(args)));
             if let Step::Arguments(args) = &mut parent.steps[0]
                 && let Some(items) = Arc::get_mut(args)
             {
-                for (item, open) in items.0.iter_mut().zip(nested) {
+                for (item, open) in items.nodes.iter_mut().zip(nested) {
                     if let Some(open) = open {
                         pending.push((item, open));
                     }

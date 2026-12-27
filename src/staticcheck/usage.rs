@@ -1,7 +1,10 @@
 //! Local value-use checks. Track writes and reads within a function. Where
 //! an address escapes or a closure observes a value, skip unused-value advice.
 use super::{ident, seq};
+use crate::errcheck::syntax::specs;
+use crate::ineffassign::{Ssa, parameters, ssa};
 use crate::{File, Finding};
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 
 fn redundant_type(f: &File<'_>, position: usize) -> Finding {
@@ -111,14 +114,53 @@ fn function(f: &File<'_>, i: usize) -> Option<(usize, usize, usize)> {
     (f.text(p) == "{").then_some((args, result, p))
 }
 
+// A const spec may inherit its initializer (notably in an iota block).
+// Package constants are visible throughout the file, local ones only in
+// the remainder of their block. A tracked local definition takes priority.
+fn constants<'a>(f: &File<'a>) -> HashMap<&'a str, Vec<std::ops::Range<usize>>> {
+    let mut names = HashMap::<_, Vec<_>>::new();
+    let mut blocks = Vec::new();
+    for (i, token) in f.tokens.iter().enumerate() {
+        match token.text {
+            "{" => blocks.push(f.pair(i).unwrap()),
+            "}" => {
+                blocks.pop();
+            }
+            "const" => {
+                for mut at in specs(f, i + 1) {
+                    while ident(f.text(at)) {
+                        let scope = blocks.last().map_or(0..f.tokens.len(), |&end| at..end);
+                        names.entry(f.text(at)).or_default().push(scope);
+                        if f.text(at + 1) != "," {
+                            break;
+                        }
+                        at += 2;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    names
+}
+
 pub(super) fn check(f: &File<'_>, out: &mut Vec<Finding>) {
+    let graph = OnceCell::new();
+    let values = || graph.get_or_init(|| ssa(f));
+    let names = OnceCell::new();
+    let constant = |at| {
+        names
+            .get_or_init(|| constants(f))
+            .get(f.text(at))
+            .is_some_and(|scopes| scopes.iter().any(|scope| scope.contains(&at)))
+    };
     let fmt = f.import("fmt", "fmt");
     for (i, t) in f.tokens.iter().enumerate() {
         if t.text == "func"
             && !f.text(i + 1).starts_with("Example")
             && let Some((args, result, open)) = function(f, i)
         {
-            analyze(f, args, result, open, out);
+            analyze(f, args, result, open, &values, &constant, out);
         }
         if Some(t.text) == fmt
             && f.text(i + 1) == "."
@@ -170,23 +212,64 @@ struct Write {
     var: usize,
     op: usize,
     end: usize,
-    block: usize,
-    depth: usize,
+    nested: bool,
 }
 
-fn analyze(f: &File<'_>, args: usize, result: usize, open: usize, out: &mut Vec<Finding>) {
+// A field selection keeps the containing struct in memory in Staticcheck's IR.
+// The pointer itself can still have independent SSA versions.
+fn selects_field(f: &File<'_>, reads: &[usize]) -> bool {
+    reads
+        .iter()
+        .any(|&at| f.text(at + 1) == "." && ident(f.text(at + 2)) && f.text(at + 3) != "(")
+}
+
+fn pointer_result(f: &File<'_>, w: &Write) -> bool {
+    let rhs = w.op + 1;
+    if f.text(rhs) == "&" || f.text(rhs) == "new" {
+        return true;
+    }
+    if !ident(f.text(rhs)) || f.text(rhs + 1) != "(" {
+        return false;
+    }
+    let slot = (w.at..w.var).filter(|&i| f.text(i) == ",").count();
+    let Some(i) =
+        (0..f.tokens.len()).find(|&i| f.text(i) == "func" && f.text(i + 1) == f.text(rhs))
+    else {
+        return false;
+    };
+    crate::errcheck::syntax::Source::new(f, f.text(1))
+        .function(i)
+        .and_then(|sig| sig.results.get(slot).map(|ty| ty.starts_with('*')))
+        .unwrap_or(false)
+}
+
+fn analyze<'a>(
+    f: &File<'_>,
+    args: usize,
+    result: usize,
+    open: usize,
+    values: &impl Fn() -> &'a Ssa,
+    constant: &impl Fn(usize) -> bool,
+    out: &mut Vec<Finding>,
+) {
     let end = f.pair(open).unwrap();
-    let mut locals = HashSet::new();
+    let params = parameters(f, args);
+    let mut locals: HashSet<_> = params.iter().map(|&p| f.text(p)).collect();
     let mut escaped = HashSet::new();
     let mut uses: HashMap<&str, Vec<usize>> = HashMap::new();
     let mut writes = vec![];
-    let mut blocks = vec![open];
     let mut loops = vec![];
     let results: HashSet<_> = (result..open).map(|j| f.text(j)).collect();
     let mut i = open + 1;
     let mut declarations = HashSet::new();
+    let mut depth = 0usize;
     while i < end {
         let t = f.text(i);
+        match t {
+            "{" => depth += 1,
+            "}" => depth = depth.saturating_sub(1),
+            _ => {}
+        }
         if t == "defer" {
             escaped.extend(results.iter().copied());
         }
@@ -210,12 +293,6 @@ fn analyze(f: &File<'_>, args: usize, result: usize, open: usize, out: &mut Vec<
             })
         {
             loops.push((i, block, f.pair(block).unwrap()));
-        }
-        if t == "{" {
-            blocks.push(i);
-        }
-        if t == "}" && blocks.len() > 1 {
-            blocks.pop();
         }
         if t == "var" {
             if ident(f.text(i + 1)) && ident(f.text(i + 2)) && f.text(i + 3) == "=" {
@@ -290,8 +367,7 @@ fn analyze(f: &File<'_>, args: usize, result: usize, open: usize, out: &mut Vec<
                     var,
                     op: i,
                     end: stop,
-                    block: *blocks.last().unwrap(),
-                    depth: blocks.len(),
+                    nested: depth != 0,
                 });
             }
         }
@@ -348,6 +424,10 @@ fn analyze(f: &File<'_>, args: usize, result: usize, open: usize, out: &mut Vec<
             }
         }
     }
+    // Assigning one local to another doesn't create a new IR value. When
+    // testing a dead copy, count other consumers of the same SSA definition,
+    // not reads of an earlier (or later) value that shares its spelling.
+    let mut consumed = HashMap::new();
     for w in &writes {
         let name = f.text(w.var);
         let rhs = w.op + 1;
@@ -385,96 +465,52 @@ fn analyze(f: &File<'_>, args: usize, result: usize, open: usize, out: &mut Vec<
         if multi && !(rhs..w.end).any(|j| matches!(f.text(j), "(" | "[")) {
             continue;
         }
-        let later = &reads[reads.partition_point(|&j| j < w.end)..];
-        let mut dead = false;
-        if let Some(&next) = later.first() {
-            if let Some(other) = sites.get(&next) {
-                let overwritten = (other.op + 1..other.end).all(|j| f.text(j) != name);
-                let unconditional =
-                    other.block == w.block || other.depth < w.depth && other.block < w.block;
-                let branch_only = other.depth > w.depth
-                    && f.text(other.op) == "="
-                    && later.iter().all(|&j| {
-                        j < f.pair(other.block).unwrap()
-                            || j >= f.pair(w.block).unwrap() && f.text(w.op) == ":="
-                    });
-                let cases = (w.end..other.at)
-                    .any(|n| matches!(f.text(n), "case" | "default" | "break" | "continue"));
-                let new_scope = other.op == other.at + 1 && f.text(other.op) == ":="
-                    || matches!(f.text(other.at - 1), "if" | "for" | "switch");
-                dead = overwritten && !cases && !new_scope && (unconditional || branch_only);
-                if !dead
-                    && !cases
-                    && f.text(w.op) == "="
-                    && other.block != w.block
-                    && other.depth <= w.depth
-                {
-                    // A later unconditional assignment outside both branches kills the value.
-                    dead = later.iter().map_while(|n| sites.get(n)).any(|n| {
-                        n.depth < w.depth
-                            && n.block < w.block
-                            && !(w.end..n.at)
-                                .any(|k| matches!(f.text(k), "case" | "default" | "break"))
-                            && (n.op + 1..n.end).all(|k| f.text(k) != name)
-                    });
-                }
-                if !dead
-                    && f.text(w.op) == "="
-                    && other.block != w.block
-                    && !cases
-                    && w.depth > other.depth
-                    && let Some(&third) = later.get(1).and_then(|n| sites.get(n))
-                    && seq(f, third.block.saturating_sub(2), &["}", "else", "{"])
-                    && f.pair(other.block) == third.block.checked_sub(2)
-                    && later
-                        .iter()
-                        .skip(2)
-                        .all(|&j| j > f.pair(third.block).unwrap())
-                {
-                    dead = true;
-                }
-            } else if let Some(&(_, block, close)) = loops.iter().find(|&&(start, block, _)| {
-                w.end == start
-                    && next < block
-                    && (start..next).filter(|&j| f.text(j) == ";").count() == 2
-            }) && let Some(&following) = later.iter().find(|&&j| j > block)
-            {
-                // A for-post expression runs after the first execution of the body.
-                dead = following < close
-                    && later.iter().filter(|&&j| j > block && j < close).any(|n| {
-                        sites.get(n).is_some_and(|next| {
-                            next.block == block
-                                && f.text(next.op) == "="
-                                && (next.op + 1..next.end).all(|k| f.text(k) != name)
-                        })
-                    })
-                    && !(block..following).any(|j| f.text(j) == "continue");
-            }
-        } else if f.text(w.op) == "="
-            && reads.len() > 1
-            && !results.contains(name)
-            && !reads.iter().any(|&j| f.text(j + 1) == ".")
-            && (rhs..w.end).any(|j| f.text(j) == "(")
-        {
-            dead = !loops.iter().any(|&(start, _, close)| {
-                start < w.at
-                    && w.at < close
-                    && reads
-                        .iter()
-                        .any(|&j| j >= start && j < w.end && !sites.contains_key(&j))
-            });
-        }
-        if loops.iter().any(|&(start, block, close)| {
-            block < w.at
-                && w.at < close
-                && reads
+        if values().used(w.var) == Some(false) {
+            if selects_field(f, reads)
+                && !reads
                     .iter()
-                    .any(|&j| j > start && j < block && !sites.contains_key(&j))
-        }) {
-            dead = false;
-        }
-        if dead {
+                    .any(|at| declarations.contains(at) && f.text(at + 1) == "*")
+                && !pointer_result(f, w)
+            {
+                continue;
+            }
+            if !multi
+                && matches!(f.text(rhs), "[" | "map" | "chan")
+                && w.end >= rhs + 4
+                && seq(f, w.end - 3, &["(", "nil", ")"])
+                && !(rhs..w.end - 3).any(|j| f.text(j) == "(")
+            {
+                // A typed nil such as []byte(nil) is an IR constant.
+                continue;
+            }
             if rhs + 1 == w.end && ident(f.text(rhs)) {
+                let defs = values().definitions(rhs);
+                if defs.is_none() && constant(rhs) {
+                    continue;
+                }
+                if let Some([def]) = defs {
+                    let source = f.text(rhs);
+                    let live = consumed.entry(source).or_insert_with(|| {
+                        let mut live = HashSet::new();
+                        for &read in &uses[source] {
+                            if read >= 2
+                                && let Some(copy) = sites.get(&(read - 2))
+                                && copy.at == copy.var
+                                && copy.end == read + 1
+                                && values().used(copy.var) == Some(false)
+                            {
+                                continue;
+                            }
+                            if let Some(origins) = values().definitions(read) {
+                                live.extend(origins.iter().copied());
+                            }
+                        }
+                        live
+                    });
+                    if live.contains(def) {
+                        continue;
+                    }
+                }
                 discarded.insert(rhs);
             }
             out.push(f.finding(
@@ -498,27 +534,18 @@ fn analyze(f: &File<'_>, args: usize, result: usize, open: usize, out: &mut Vec<
             ));
         }
     }
-    let mut param = args + 1;
-    while param < result - 1 {
-        let n = param;
-        while param < result - 1 && f.text(param) != "," {
-            param = f.pair(param).unwrap_or(param) + 1;
-        }
-        param += 1;
-        let param = n;
+    for param in params {
         let name = f.text(param);
-        if !ident(name)
-            || !matches!(f.text(param - 1), "(" | ",")
-            || !ident(f.text(param + 1))
-            || escaped.contains(name)
-        {
-            continue;
-        }
-        if let Some(w) = uses
-            .get(name)
-            .and_then(|u| u.first())
-            .and_then(|j| sites.get(j))
-            && w.block == open
+        if !escaped.contains(name)
+            && let Some(w) = uses
+                .get(name)
+                .and_then(|u| u.first())
+                .and_then(|j| sites.get(j))
+            && values().used(param) == Some(false)
+            && (f.text(param+1) == "*" || !selects_field(f, &uses[name]))
+            // A short declaration may reuse a parameter only in the
+            // function body's own block, never in an inner block.
+            && (f.text(w.op) != ":=" || !w.nested && w.op != w.at + 1)
             && (w.op + 1..w.end).all(|j| f.text(j) != name)
             && !matches!(f.text(w.at - 1), "if" | "for" | "switch")
         {
@@ -539,6 +566,61 @@ fn analyze(f: &File<'_>, args: usize, result: usize, open: usize, out: &mut Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn constants_and_copies_of_observed_values_are_not_dead_instructions() {
+        let f = File::parse(
+            r#"package p
+const (
+    waiting = iota
+    complete
+)
+func f() {
+    data := []byte(nil)
+    data = read()
+    use(data)
+    state := waiting
+    use(state)
+    state = complete
+    now := clock()
+    use(now)
+    state = now
+    now = clock()
+    state = now
+    data = (load)(nil)
+}"#,
+        )
+        .unwrap();
+        let mut out = vec![];
+        check(&f, &mut out);
+        assert_eq!(
+            out.iter().map(|d| (d.line, d.code)).collect::<Vec<_>>(),
+            [(17, "SA4006"), (18, "SA4006")]
+        );
+    }
+
+    #[test]
+    fn short_declarations_in_nested_blocks_shadow_parameters() {
+        let src = r#"package p
+func visit(err error, ok bool) {
+    if ok {
+        item, err := read()
+        use(item, err)
+    }
+}
+func update(err error, ok bool) {
+    if ok {
+        err = save()
+        use(err)
+    }
+}"#;
+        let mut out = vec![];
+        check(&File::parse(src).unwrap(), &mut out);
+        assert_eq!(
+            out.iter().map(|d| (d.line, d.code)).collect::<Vec<_>>(),
+            [(8, "SA4009"), (10, "SA4009(related information)")]
+        );
+    }
     #[test]
     fn type_omission_follows_package_declarations() {
         use std::path::Path;
@@ -552,6 +634,35 @@ mod tests {
         assert_eq!(out[1].len(), 1);
         assert_eq!((out[1][0].code, out[1][0].line), ("QF1011", 3));
     }
+    #[test]
+    fn a_join_consumes_only_reachable_values() {
+        let f = File::parse(
+            r#"package p
+func both(b bool) int {
+ x := read()
+ if b { x = read() } else { x = read() }
+ return x
+}
+func one(b bool) int {
+ x := read()
+ if b { x = read() }
+ return x
+}
+func loop(n int) int {
+ x := read()
+ for i:=0; i<n; i++ {x=read()}
+ return x
+}"#,
+        )
+        .unwrap();
+        let mut out = vec![];
+        check(&f, &mut out);
+        assert_eq!(
+            out.iter().map(|d| (d.line, d.code)).collect::<Vec<_>>(),
+            [(3, "SA4006")]
+        );
+    }
+
     #[test]
     fn branch_assignments_and_consumed_appends_are_live() {
         let src = r#"package p

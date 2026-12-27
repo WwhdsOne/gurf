@@ -6,7 +6,7 @@ use num_rational::BigRational;
 use num_traits::{One, ToPrimitive, Zero};
 
 // go/constant preserves rational arithmetic for small fractions.
-const RATIONAL_BITS: u64 = 1 << 12;
+pub(super) const RATIONAL_BITS: u64 = 1 << 12;
 
 // Going through f64 can turn a value just above or below an f32 midpoint
 // into an exact tie. Compare the original fraction only at such midpoints.
@@ -71,7 +71,14 @@ impl Scalar {
         let steps = u64::from(magnitude.checked_ilog2().unwrap_or(0));
         budget.charge(64 * (steps + 1))?;
         if magnitude > RATIONAL_BITS + significant.bits() {
-            return Some(Self::Wide(Wide::literal(significant, exp, hex)?));
+            let wide = Wide::literal(significant, exp, hex)?;
+            // A literal that underflows is parsed as rational zero. A
+            // zero produced by wide arithmetic retains wide precision.
+            return Some(if wide.coeff.is_zero() {
+                Self::Real(BigRational::zero())
+            } else {
+                Self::Wide(wide)
+            });
         }
         let scale = BigInt::from(if hex { 2 } else { 10 }).pow(magnitude as u32);
         let value = if exp < 0 {
@@ -110,10 +117,7 @@ impl Scalar {
         match self {
             Self::Int(n) => Some(n),
             Self::Real(q) if q.is_integer() => Some(q.to_integer()),
-            Self::Wide(w) => {
-                let q = w.concrete()?;
-                q.is_integer().then(|| q.to_integer())
-            }
+            Self::Wide(w) => w.integer(),
             _ => None,
         }
     }
@@ -268,6 +272,38 @@ mod tests {
             x = next;
         }
         panic!("unbounded multiplication");
+    }
+
+    #[test]
+    fn rounding_recovery_never_accepts_exact_fractions_or_distant_values() {
+        let mut budget = Budget::default();
+        let unit = Scalar::Wide(Wide::from_ratio(BigRational::one()).unwrap());
+        for (op, exp, sign) in [
+            ("+", 511usize, 1i32),
+            ("-", 512, 1),
+            ("+", 512, -1),
+            ("-", 511, -1),
+        ] {
+            for offset in [1, 15, 16, 17] {
+                let fraction =
+                    Scalar::Real(BigRational::new(BigInt::from(offset), BigInt::one() << exp));
+                let n = if sign < 0 {
+                    unit.clone().unary("-", None, 64).unwrap()
+                } else {
+                    unit.clone()
+                };
+                let wide = n.binary(op, fraction.clone(), &mut budget).unwrap();
+                assert_eq!(wide.integer(), (offset < 16).then(|| sign.into()));
+                let exact = Scalar::Int(sign.into())
+                    .binary(op, fraction, &mut budget)
+                    .unwrap();
+                assert!(exact.integer().is_none());
+            }
+        }
+        for exp in [2_000_000_000, -2_000_000_000] {
+            let n = Wide::literal(BigInt::one(), exp, true).unwrap();
+            assert!(Scalar::Wide(n).integer().is_none());
+        }
     }
 
     #[test]

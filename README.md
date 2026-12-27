@@ -25,13 +25,13 @@ The formatters received identical temporary source trees. The sample includes `_
 
 </details>
 
-## 22,914 matching diagnostics in 3.235 s
+## 22,914 matching diagnostics in 1.983 s
 
-Gurf checked eight Go modules in **3.235 s** at the median. [golangci-lint v2.14.0](https://github.com/golangci/golangci-lint/releases/tag/v2.14.0) took **13.467 s** with [the same 31 checks](testdata/combined.yml). Gurf processed this workload at **4.16× the throughput**.
+Gurf checked eight Go modules in **1.983 s** at the median. [golangci-lint v2.14.0](https://github.com/golangci/golangci-lint/releases/tag/v2.14.0) took **6.080 s** with [the same 31 checks](testdata/combined.yml). Gurf processed this workload at **3.07× the throughput**.
 
 [All five timed runs](docs/combined-benchmark.csv) matched on linter, module-relative path, line, byte column, message and severity. We counted each occurrence, including duplicates. Gurf ran with an empty `PATH` and could read locally cached dependencies. Both tools restricted `gosec` to the unchecked-error rule `G104`.
 
-With [eight type-related checks](testdata/types.yml) enabled separately, all 3,970 diagnostics matched. They are already included in the total above. Fourteen isolated fixtures add 125 matching diagnostics. The newest examples cover [nested generic calls](benchmarks/fixtures/nestedargs/), [deep callback signatures](benchmarks/fixtures/deepsignature/) and [constant expressions and target word sizes](benchmarks/fixtures/constexpr/). See the [comparison driver](benchmarks/README.md) and [module results](benchmarks/results.txt).
+With [eight type-related checks](testdata/types.yml) enabled separately, all 3,970 diagnostics matched. They are already included in the total above. Seventeen isolated fixtures add 146 matching diagnostics. The newest cover [branch and loop joins](benchmarks/fixtures/ssajoins/), [shared generic arguments](benchmarks/fixtures/deepoperands/) and [wide floating-point constants](benchmarks/fixtures/extremeexpr/). See the [comparison driver](benchmarks/README.md) and [module results](benchmarks/results.txt).
 
 <details>
 <summary>Reproduce the 31-check benchmark</summary>
@@ -83,7 +83,8 @@ Gurf looks for `.golangci.yml`, `.golangci.yaml`, `.golangci.json` or `.golangci
 - `config audit` lists the active native checks and reports explicit settings that cannot be applied. It exits 1 for migration warnings. Keep the original CI job until you have compared the results on your project.
 - `run --strict-config` stops with exit 2 on migration warnings. A clean audit confirms that Gurf recognized the options. Individual analyzers can still produce different findings.
 - Gurf resolves declarations using the module, `go.work` members, local `replace` targets, `vendor` and cached modules. Imports use the same build tags as the main package. Use `GOWORK=off` to disable workspace discovery or set it to an absolute work file path. Gurf never downloads dependencies or launches Go. Gurf follows transitive requirements through available local manifests. Missing cache entries, deeply recursive types and dynamic dispatch can lead to missed findings.
-- Gurf recognizes 48 of the 61 `gosec` rule IDs in the schema embedded in golangci-lint v2.14.0. The ten most recent rules match 72 findings in five isolated Go modules covering [standard library calls](benchmarks/fixtures/callpolicy/), [URL and file arguments](benchmarks/fixtures/inputpolicy/), [HTTP headers](benchmarks/fixtures/httppolicy/), [directory callbacks](benchmarks/fixtures/walkpolicy/) and [archive metadata](benchmarks/fixtures/archivepolicy/). Indirect data flow can still lead to differences. Keep the original security checks in CI. Omitting `includes` or selecting an unimplemented rule triggers a migration warning in `config audit` and stops `run --strict-config`.
+- Gurf implements checks for 50 of the 61 `gosec` IDs in golangci-lint v2.14.0. [G101](benchmarks/fixtures/literalpolicy/) uses names and byte frequencies, omits vendor patterns and redacts flagged source lines in JSON. [G706](benchmarks/fixtures/logpolicy/) follows log message arguments through local assignments and control-flow joins. Keep the original security checks in CI.
+- All 61 IDs pass the same configuration checks as upstream. When the effective rule selection includes a pending check, `config audit` lists the missing IDs and `run --strict-config` exits with status 2. The [benchmark guide](benchmarks/README.md) explains the separate configuration and diagnostic tests.
 
 ```sh
 gurf linters

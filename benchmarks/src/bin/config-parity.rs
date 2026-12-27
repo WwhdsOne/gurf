@@ -91,6 +91,40 @@ fn verify(tool: &str, path: &Path) -> io::Result<bool> {
     Ok(result.status.success())
 }
 
+// Validate rule selection separately. A valid selector does not imply a native check.
+fn verify_gosec(dir: &Path) -> io::Result<()> {
+    let schema: serde_json::Value = serde_json::from_str(include_str!("../../../schemas/v2.json"))?;
+    let rules = schema["definitions"]["gosec-rules"]["enum"]
+        .as_array()
+        .unwrap();
+    assert!(!rules.is_empty());
+    let path = dir.join("gosec.yml");
+    let mut matched = 0;
+    for selector in ["includes", "excludes"] {
+        for rule in rules.iter().map(|id| id.as_str().unwrap()).chain(["G999"]) {
+            fs::write(
+                &path,
+                format!(
+                    "version: '2'\nlinters:\n  default: none\n  enable: [gosec]\n  settings:\n    gosec:\n      {selector}: [{rule}]\n"
+                ),
+            )?;
+            let upstream = verify("golangci-lint", &path)?;
+            let native = verify(GURF, &path)?;
+            if upstream != native || upstream != (rule != "G999") {
+                return Err(io::Error::other(format!(
+                    "gosec.{selector} {rule} config verify: golangci-lint={upstream}, gurf={native}"
+                )));
+            }
+            matched += 1;
+        }
+    }
+    println!(
+        "gosec config verify {matched}/{matched} matched ({} IDs and one invalid ID, includes and excludes)",
+        rules.len()
+    );
+    Ok(())
+}
+
 // Match each occurrence by linter, filename, line, byte column, message and severity.
 type Key = (String, PathBuf, u64, u64, String, String);
 
@@ -518,10 +552,17 @@ fn main() -> io::Result<()> {
     fixture("archivepolicy", 11)?;
     fixture("walkpolicy", 3)?;
     fixture("httppolicy", 4)?;
+    fixture("ssajoins", 17)?;
+    fixture("deepoperands", 2)?;
+    fixture("extremeexpr", 2)?;
+    fixture("literalpolicy", 6)?;
+    fixture_in("literalpolicy", 8, "off", "custom.yml")?;
+    fixture("logpolicy", 16)?;
     for (path, checks) in selected {
         compare_modules(path, checks, diff)?;
     }
     if let Some(source) = source {
+        verify_gosec(tmp.path())?;
         let src = Path::new(&source);
         let mut accepted = 0;
         let mut total = 0;

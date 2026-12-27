@@ -1003,6 +1003,37 @@ var valid=map[Shade]int{Red:1}"#,
     }
 
     #[test]
+    fn implicit_iota_reuses_expensive_literals_without_sharing_ordinals() {
+        use std::fmt::Write;
+        let mut src = String::from("const (X0 = iota + 0x1p2000000/0x1p2000000;");
+        for i in 1..=4096 {
+            write!(src, "X{i};").unwrap();
+        }
+        src.push_str(
+            "); const Last = Shade(X4096-4096); func f(s Shade){switch s {case Red,Last,Green:}}",
+        );
+        let rows = scan(&src, Value::Null);
+        assert!(rows.is_empty(), "{rows:?}");
+    }
+
+    #[test]
+    fn wide_to_integer_rounding_is_limited_to_the_last_four_bits() {
+        let rows = scan(
+            r#"
+const unit = 0x1p2000000 / 0x1p2000000
+const tiny = 1e-1000000000
+const Low = Shade(unit - 15*0x1p-512)
+const High = Shade(unit + 15*0x1p-511)
+const Shifted = Shade((unit - 0x1p-512)<<500 - (1<<500))
+const Exact = Shade((tiny + 0x1p500 + 0x1p-100 - 0x1p500)*0x1p100)
+func f(s Shade) { switch s { case Shifted,Blue,Green: } }
+"#,
+            Value::Null,
+        );
+        assert!(rows.is_empty(), "{rows:?}");
+    }
+
+    #[test]
     fn large_real_exponents_keep_precision_when_cancelled() {
         let rows = scan(
             r#"

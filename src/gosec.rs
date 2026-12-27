@@ -8,25 +8,30 @@ mod config;
 mod flow;
 mod http_policy;
 mod inputs;
+mod literals;
+mod logging;
 mod policy;
 mod values;
 mod walk;
 pub(crate) use values::conversion;
 
 pub const RULES: &[&str] = &[
-    "G102", "G103", "G104", "G106", "G107", "G108", "G109", "G110", "G111", "G112", "G113", "G114",
-    "G115", "G116", "G117", "G118", "G119", "G120", "G121", "G122", "G123", "G124", "G201", "G202",
-    "G203", "G204", "G301", "G302", "G303", "G304", "G305", "G306", "G307", "G401", "G402", "G403",
-    "G404", "G405", "G406", "G501", "G502", "G503", "G504", "G505", "G506", "G507", "G601", "G602",
+    "G101", "G102", "G103", "G104", "G106", "G107", "G108", "G109", "G110", "G111", "G112", "G113",
+    "G114", "G115", "G116", "G117", "G118", "G119", "G120", "G121", "G122", "G123", "G124", "G201",
+    "G202", "G203", "G204", "G301", "G302", "G303", "G304", "G305", "G306", "G307", "G401", "G402",
+    "G403", "G404", "G405", "G406", "G501", "G502", "G503", "G504", "G505", "G506", "G507", "G601",
+    "G602", "G706",
 ];
 const MASKS: &[&str] = &["G301", "G302", "G306", "G307"];
+const PENDING: &[&str] = &[
+    "G407", "G408", "G701", "G702", "G703", "G704", "G705", "G707", "G708", "G709", "G710",
+];
 
 pub fn severity(code: &str, message: &str) -> &'static str {
     match code {
-        "G103" | "G104" | "G602" => "low",
-        "G108" | "G109" | "G113" | "G115" | "G116" | "G119" | "G121" | "G122" | "G123" | "G404" => {
-            "high"
-        }
+        "G103" | "G104" | "G602" | "G706" => "low",
+        "G101" | "G108" | "G109" | "G113" | "G115" | "G116" | "G119" | "G121" | "G122" | "G123"
+        | "G404" => "high",
         "G402" if !matches!(message, config::PREFER | config::MAY_PREFER) => "high",
         "G118" if message != flow::CANCEL => "high",
         _ => "medium",
@@ -35,7 +40,7 @@ pub fn severity(code: &str, message: &str) -> &'static str {
 
 fn confidence(code: &str, message: &str) -> &'static str {
     match code {
-        "G112" | "G203" => "low",
+        "G101" | "G112" | "G203" => "low",
         "G107" | "G109" | "G110" | "G111" | "G115" | "G116" | "G117" | "G122" | "G404" | "G601" => {
             "medium"
         }
@@ -64,10 +69,14 @@ pub fn warnings(settings: &Value) -> Vec<String> {
         out.push("linters.settings.gosec.concurrency (Gurf uses run.concurrency)".into());
     }
     if list(&settings["includes"]).next().is_none() {
-        out.push(format!(
-            "gosec uses the native subset {}. Set includes explicitly to run in strict mode",
-            RULES.join(", ")
-        ));
+        let pending = PENDING
+            .iter()
+            .copied()
+            .filter(|id| !list(&settings["excludes"]).any(|excluded| excluded == *id))
+            .collect::<Vec<_>>();
+        if !pending.is_empty() {
+            out.push(format!("gosec has no native checks for {}. Select rules with includes or excludes before using strict mode", pending.join(", ")));
+        }
     }
     for id in list(&settings["includes"]).filter(|id| !RULES.contains(id)) {
         out.push(format!(
@@ -87,6 +96,19 @@ pub fn warnings(settings: &Value) -> Vec<String> {
             continue;
         }
         let supported = match code.as_str() {
+            "G101" => v.as_object().is_some_and(|m| {
+                m.iter().all(|(key, value)| match key.as_str() {
+                    "pattern" => value.as_str().is_some_and(|s| regex::Regex::new(s).is_ok()),
+                    "ignore_entropy" => value.is_boolean(),
+                    "entropy_threshold" | "per_char_threshold" => value
+                        .as_str()
+                        .is_some_and(|s| s.parse::<f64>().is_ok_and(|n| n.is_finite() && n >= 0.0)),
+                    "truncate" | "min_entropy_length" => {
+                        value.as_str().is_some_and(|s| s.parse::<usize>().is_ok())
+                    }
+                    _ => false,
+                })
+            }),
             "G104" => v.as_object().is_some_and(|m| {
                 m.values().all(|names| {
                     names
@@ -253,6 +275,12 @@ pub fn check(f: &File<'_>, out: &mut Vec<Finding>, settings: &Value) {
         || includes
             .any(|id| !matches!(id, "G104" | "G115" | "G117" | "G601") && !MASKS.contains(&id))
     {
+        if enabled(settings, "G101") {
+            literals::check(f, out, settings);
+        }
+        if enabled(settings, "G706") {
+            logging::check(f, out, settings);
+        }
         policy::check(f, out, settings);
         calls::check(f, out, settings);
         config::check(f, out, settings);
@@ -383,6 +411,28 @@ mod tests {
         let mut out = Vec::new();
         check(&file, &mut out, &settings);
         out.into_iter().map(|f| (f.line, f.code)).collect()
+    }
+
+    #[test]
+    fn log_messages_observe_loop_carried_values_but_ignore_structured_fields() {
+        let src = r#"package p
+import ("log"; "log/slog"; "os"; "strconv")
+func show(n int) {
+ label := "sample"
+ for i := 0; i < n; i++ {
+  log.Print(label)
+  label = os.Getenv("SAMPLE_LABEL")
+ }
+ slog.Debug("sample", "label", label)
+ log.Print(strconv.Quote(label))
+ slog.Debug(label)
+ label = "done"
+ log.Print(label)
+}"#;
+        let mut settings = json!({"includes":["G706"]});
+        assert_eq!(codes(src, settings.clone()), [(6, "G706"), (11, "G706")]);
+        settings["severity"] = json!("medium");
+        assert!(codes(src, settings).is_empty());
     }
 
     #[test]
@@ -644,6 +694,21 @@ func F(path string) {
             out.iter().map(|d| (d.line, d.code)).collect::<Vec<_>>(),
             [(4, "G301"), (7, "G306")]
         );
+    }
+
+    #[test]
+    fn rule_inventory_and_exclusion_only_migrations_match_the_schema() {
+        let schema: Value = serde_json::from_str(include_str!("../schemas/v2.json")).unwrap();
+        let mut known: Vec<_> = RULES.iter().chain(PENDING).copied().collect();
+        known.sort_unstable();
+        assert_eq!(json!(known), schema["definitions"]["gosec-rules"]["enum"]);
+        assert!(warnings(&json!({"excludes":PENDING})).is_empty());
+        for rule in PENDING {
+            let excluded = PENDING.iter().filter(|id| id != &rule).collect::<Vec<_>>();
+            let warnings = warnings(&json!({"excludes":excluded}));
+            assert_eq!(warnings.len(), 1);
+            assert!(warnings[0].contains(rule));
+        }
     }
 
     #[test]

@@ -266,7 +266,7 @@ impl Reporting {
                 "FromLinter": i.linter,
                 "Text": issue_text(i.linter, &i.code, &i.message),
                 "Severity": self.severity(i),
-                "SourceLines": [i.source],
+                "SourceLines": [if i.code == "G101" { "[redacted]" } else { &i.source }],
                 "Pos": {"Filename": self.issue_path(i).to_string_lossy(), "Line": i.line, "Column": i.column},
                 "ExpectNoLint": i.expected_nolint.is_some(),
                 "ExpectedNoLintLinter": i.expected_nolint.as_deref().unwrap_or_default()
@@ -305,6 +305,17 @@ mod tests {
             message: "bad".into(),
             source: "call()".into(),
         }
+    }
+
+    #[test]
+    fn literal_policy_does_not_echo_the_flagged_source_line() {
+        let reporting = Reporting::parse(&json!({})).unwrap();
+        let mut finding = issue("gosec");
+        finding.code = "G101".into();
+        finding.source = "var token = \"placeholder\"".into();
+        let report = reporting.json_report(&[finding]);
+        assert_eq!(report["Issues"][0]["SourceLines"], json!(["[redacted]"]));
+        assert!(!report.to_string().contains("placeholder"));
     }
 
     #[test]

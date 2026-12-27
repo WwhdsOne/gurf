@@ -2,7 +2,8 @@
 //! Only inspect source already present on disk. Bodies of imported functions
 //! are skipped and never interpreted.
 use super::syntax::{
-    Expr, MAX_OPERAND_BYTES, MAX_OPERANDS, Source, Step, callback, end_of, ident, spans, specs,
+    Expr, MAX_OPERAND_BYTES, MAX_OPERANDS, Operands, Source, Step, callback, end_of, ident, spans,
+    specs,
 };
 use super::{File, HashMap, Path};
 mod generics;
@@ -463,7 +464,7 @@ impl<'a> Project<'a> {
         &mut self,
         ty: &str,
         name: &str,
-        inputs: Option<&[Expr]>,
+        inputs: Option<&Operands>,
         eval: &mut Evaluation,
     ) -> Option<Value> {
         let (name, explicit) = parts(name);
@@ -499,9 +500,9 @@ impl<'a> Project<'a> {
             if let Some(inputs) = inputs
                 && package
                 && params.is_some()
-                && !inputs.is_empty()
+                && inputs.len() != 0
             {
-                for (pattern, input) in function.inputs.clone().iter().zip(inputs) {
+                for (pattern, input) in function.inputs.clone().iter().zip(inputs.iter()) {
                     if !bindings.needs(pattern) {
                         continue;
                     }
@@ -564,7 +565,7 @@ impl<'a> Project<'a> {
             let node = stack.last().map_or(root, |(_, expr)| expr);
             // Charge retries as well as distinct visits for wide generic calls.
             let arity = match node.steps.first() {
-                Some(Step::Arguments(args)) => args.0.len(),
+                Some(Step::Arguments(args)) => args.len(),
                 _ => 0,
             };
             work = work.checked_sub(1 + node.steps.len() + arity)?;
@@ -590,12 +591,13 @@ impl<'a> Project<'a> {
     fn evaluate_ready(&mut self, expr: &Expr, eval: &mut Evaluation) -> Option<Value> {
         let mut ty = expr.base.clone();
         let mut signature = None;
-        let mut inputs: &[Expr] = &[];
+        let empty = Operands::default();
+        let mut inputs = &empty;
         for step in &expr.steps {
             signature = None;
             match step {
                 Step::Arguments(args) => {
-                    inputs = &args.0;
+                    inputs = args;
                     continue;
                 }
                 Step::Address => ty.insert(0, '*'),
@@ -616,7 +618,7 @@ impl<'a> Project<'a> {
                     } else {
                         self.member(&ty, name, Some(inputs), eval)?
                     };
-                    inputs = &[];
+                    inputs = &empty;
                     let sig = if let Some(sig) = v.signature {
                         sig
                     } else {
@@ -1034,14 +1036,52 @@ func Check(e error, p *error, pp **error, item *Item, alias Reference, n *uint) 
         let call = File::parse("Pick(x,x,x)").unwrap();
         let source = Source::new(&call, "p");
         let mut scope = Scope::from([("x".into(), Expr::ty("error".into()))]);
-        for _ in 0..128 {
+        for _ in 0..MAX_OPERANDS {
             let expr = source.expr(0, call.tokens.len(), std::slice::from_ref(&scope));
             scope.insert("x".into(), expr);
         }
         let mut eval = Evaluation::default();
         let value = project.evaluate(&scope["x"], &mut eval).unwrap();
         assert_eq!(value.ty, "error");
-        assert!(eval.visits <= 1 + 3 * 128);
+        assert_eq!(eval.visits, MAX_OPERANDS);
+        let over = source.expr(0, call.tokens.len(), &[scope]);
+        assert!(
+            project
+                .evaluate(&over, &mut Evaluation::default())
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn repeated_inputs_share_storage_without_merging_selectors_or_result_slots() {
+        let f = File::parse(
+            "package p; type Node struct {Next *Node; Err error; Count uint};
+             func Pair[A,B,C any](a A,b B,c C)(C,B,A){return c,b,a};
+             func First[T any](v T,rest ...T)T{return v}",
+        )
+        .unwrap();
+        let mut project = Project::new(Path::new(""), "p");
+        project.local.index(&Source::new(&f, "p"));
+        let mut scope = Scope::from([("head".into(), Expr::ty("*p.Node".into()))]);
+        let parse = |code: &str, scope: &Scope| {
+            let f = File::parse(code).unwrap();
+            Source::new(&f, "p").expr(0, f.tokens.len(), std::slice::from_ref(scope))
+        };
+        let node = parse(&format!("head{}", ".Next".repeat(100)), &scope);
+        scope.insert("node".into(), node);
+        let wide = format!("First({})", "node,".repeat(128));
+        assert_eq!(project.resolve(&parse(&wide, &scope)).ty, "*p.Node");
+        // Reusing an operand saves storage but still costs one argument position.
+        let over = format!("First({})", "node,".repeat(MAX_OPERANDS + 1));
+        assert_ne!(project.resolve(&parse(&over, &scope)).ty, "*p.Node");
+        let pair = parse("Pair(node.Err,node.Count,node.Err)", &scope);
+        scope.insert("e".into(), pair.clone());
+        scope.insert("n".into(), pair.slot(1));
+        let mixed = parse("Pair(e,n,e)", &scope);
+        assert_eq!(
+            project.resolve(&mixed).signature.unwrap().results,
+            ["error", "uint", "error"]
+        );
     }
 
     #[test]

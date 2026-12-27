@@ -2,7 +2,7 @@
 
 The [Rust driver](src/bin/config-parity.rs) launches Gurf and golangci-lint v2.14.0 in separate processes. Gurf gets an empty `PATH`. It can read the local Go module cache. The benchmark driver and Go fixtures are outside the Gurf crate's dependency graph.
 
-The [recorded comparison](results.txt) includes 64 fixture runs over 56 small modules, with 579 expected diagnostics. The driver also checks acceptance or rejection of 11 configurations. The comparison suites use the eight module roots from the [main README](../README.md).
+The [recorded comparison](results.txt) includes 70 fixture runs over 61 small modules, with 630 expected diagnostics. The driver also compares decisions on 11 local configurations, 312 upstream configurations and 124 individual gosec selectors. The comparison suites use the eight module roots from the [main README](../README.md).
 
 - `--types` uses [types.yml](../testdata/types.yml). The eight checks matched on 3,970 issues. This is a subset of the combined run, so the two totals overlap.
 - `--eight` uses [eight.yml](fixtures/eight.yml). The tools matched on all 1,766 diagnostics.
@@ -20,11 +20,17 @@ The [transitive dependency fixture](fixtures/transitive/) uses a Go 1.16 module 
 
 [Method promotion and aliases](fixtures/widetypes/) contribute 10 findings. [Deep calls](fixtures/deepcalls/) contribute 8 across long method chains, grouped selectors and returned callbacks. [Large exponents](fixtures/precision/) contribute 2.
 
-[Nested generic arguments](fixtures/nestedargs/) contribute 3 findings across two packages. [Nested callback signatures](fixtures/deepsignature/) contribute 4. [Constant expressions](fixtures/constexpr/) contribute 4, including conversions through parenthesized types and a complement whose value depends on the target word size. On Linux, the switch in [width.go](fixtures/constexpr/width.go) omits only `NoBits` on `386` and both `LowBits` and `NoBits` on `amd64`. These 14 fixtures contain 125 diagnostics in total, separate from the eight-module runs.
+[Nested generic arguments](fixtures/nestedargs/) contribute 3 findings across two packages. [Nested callback signatures](fixtures/deepsignature/) contribute 4. [Constant expressions](fixtures/constexpr/) contribute 4, including conversions through parenthesized types and a complement whose value depends on the target word size. On Linux, the switch in [width.go](fixtures/constexpr/width.go) omits only `NoBits` on `386` and both `LowBits` and `NoBits` on `amd64`.
 
-Gurf follows aliases and promoted members until it resolves a type, encounters a cycle or exhausts its work budget. Method lookup budgets 256 KiB for the traversal. Individual type strings are limited to 16 KiB and call expressions to 64 KiB. Nested generic arguments and callback signatures use explicit stacks. Operand evaluation allows up to 2,048 visits and 256 KiB of operand data. Rust tests exercise 512 nested calls and 350 levels of callback signatures.
+[Repeated generic arguments](fixtures/deepoperands/) and [wide constants](fixtures/extremeexpr/) contribute 2 findings each. The previous commit matched none of these 4 findings. The native evaluator now reuses repeated arguments and repeated constant initializers, while retaining each declaration's own `iota` value. Conversions from wide floating-point values allow the same four low bits of rounding as Go. Exact rational values still have to be integral.
 
-Integer and rational constants share a package budget of 8,388,608 estimated operations and 4 MiB of cached values. Each expression also has 4 MiB for pending operations and values. For large floating constants, Gurf stores the exponent separately from a 512-bit significand. This lets the fixture compare ratios of values as large as `0x1p2147483646` without materializing all the intervening bits. Rust tests exercise a 32,769-bit integer, a 4,096-step dependency chain, 8,000 unary operators and 5,000 nested conversions. These tests are separate from the Go comparison because the Go compiler limits integer constant expressions. If the evaluator runs out of resources, the result is treated as unknown.
+[Local data flow](fixtures/ssajoins/) compares SA4006 and SA4009 across branches, loops, parallel assignments and field selections. Gurf at [278964f](https://github.com/WwhdsOne/gurf/commit/278964fee90bb904308a2e90c25258dfaa518129) matched 5 of the 17 findings. The current run matches all 17. These 17 type and data flow fixtures contain 146 findings in total, separate from the eight-module runs.
+
+The [SSA implementation](../src/ineffassign/ssa.rs) reuses the control-flow graph for local Go variables. A read after a join can refer to several definitions. The analysis follows back edges and treats address-taken locals, closure captures and exhausted budgets as unknown. It limits each merge to 1,024 distinct definitions. Interprocedural aliasing and updates to heap objects remain outside this analysis.
+
+Gurf follows aliases and promoted members until it resolves a type, encounters a cycle or exhausts its work budget. Method lookup budgets 256 KiB for the traversal. Individual type strings are limited to 16 KiB and call expressions to 64 KiB. Nested generic arguments and callback signatures use explicit stacks. Operand evaluation allows up to 2,048 visits and 256 KiB of operand data. Rust tests exercise 512 nested calls, 350 levels of callback signatures and a chain of 2,048 generic calls with repeated inputs.
+
+Integer and rational constants share a package budget of 8,388,608 estimated operations and 4 MiB of cached values. Each expression also has 4 MiB for pending operations and values. For large floating constants, Gurf stores the exponent separately from a 512-bit significand. This lets the fixture compare ratios of values as large as `0x1p2147483646` without materializing all the intervening bits. Rust tests exercise a 32,769-bit integer, a 4,096-step dependency chain, 8,000 unary operators, 5,000 nested conversions and 4,097 declarations with a shared initializer containing the exponent 2,000,000. These tests are separate from the Go comparison because the Go compiler limits integer constant expressions. If the evaluator runs out of resources, the result is treated as unknown.
 
 The [module selection fixture](fixtures/modresolve/) matches 3 findings with `GOWORK=off` and 4 with an explicit `dev.work`. The [build-tag fixture](fixtures/buildtags/) has 2 findings in each mode. Changing the tag changes both the reported call and the missing enum case. These runs check the details of each issue even when the count stays the same.
 
@@ -39,6 +45,10 @@ The [local policy fixture](fixtures/flowpolicy/) compares 24 findings for G109, 
 The [standard library calls fixture](fixtures/callpolicy/) checks G119, G120, G201, G202 and G204. Both tools report 38 findings and retain 33 at [high confidence](fixtures/callpolicy/filter.yml). When two SQL calls share a query, both can report the same source location. Enabling `--uniq-by-line` cuts the default count to 36.
 
 The [URL and file argument fixture](fixtures/inputpolicy/) compares 16 findings for G107 and G304. The [HTTP header fixture](fixtures/httppolicy/) compares 4 for G113, [directory callbacks](fixtures/walkpolicy/) compare 3 for G122 and [archive metadata](fixtures/archivepolicy/) compares 11 for G305. These checks only read source. The driver never executes the sample functions. The combined benchmark enables G104 alone within gosec.
+
+[Literal policy](fixtures/literalpolicy/) uses dummy labels. Both tools report 6 findings with the default G101 settings and 8 with [a custom naming rule](fixtures/literalpolicy/custom.yml). Gurf emits `[redacted]` in JSON source lines for G101. The comparison checks positions and diagnostic text independently of source excerpts. Gurf uses a byte-frequency estimate for the name-based check. It omits vendor patterns and the dictionary-based scoring used by gosec.
+
+[Log message policy](fixtures/logpolicy/) compares 16 G706 findings. The fixture includes loop-carried values, parallel assignments, reassignment to constants, quoted strings and structured logging attributes. No sample functions are executed.
 
 ## Prepare the inputs
 
@@ -77,7 +87,7 @@ The driver matches each occurrence by module, linter, module-relative path, line
 
 For the [timings](../docs/combined-benchmark.csv), run `--combined` once to warm up and five more times. The total sums eight process times per tool, including startup and output capture. Fixture preparation and the driver's JSON parsing are outside the timers. The reference tool uses five workers, read-only dependencies and no network access. Per-line deduplication and issue count limits are off for both tools.
 
-To include the 312 upstream schema and migration examples, download the matching upstream source and pass the path to the driver.
+To include the 312 upstream schema and migration examples, download the matching upstream source and pass the path to the driver. This also runs `config verify` for all 61 gosec IDs and one invalid ID under both `includes` and `excludes`. These 124 configuration checks do not run the analyzers.
 
 ```sh
 go mod download github.com/golangci/golangci-lint/v2@v2.14.0

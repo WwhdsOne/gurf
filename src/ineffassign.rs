@@ -2,10 +2,12 @@ use crate::{File, Finding};
 use std::collections::{HashMap, HashSet};
 
 mod flow;
+mod ssa;
 mod syntax;
 use flow::Flow;
-pub(crate) use syntax::control_body;
-use syntax::{Signature, find, ident, parameters, signature, statement_end};
+pub(crate) use ssa::Ssa;
+use syntax::{Signature, find, ident, signature, statement_end};
+pub(crate) use syntax::{control_body, parameters};
 
 #[cfg(test)]
 pub fn check(file: &File<'_>, out: &mut Vec<Finding>) {
@@ -18,20 +20,9 @@ pub fn configured(file: &File<'_>, out: &mut Vec<Finding>, settings: &serde_json
     }
     let check_errors = settings["check-escaping-errors"] == true;
     let mut dead = vec![];
-    let mut i = 0;
-    while i < file.tokens.len() {
-        if file.text(i) == "func"
-            && let Some(sig) = signature(file, i)
-        {
-            i = sig.body;
-            // Function literals get their own analysis, even inside expressions.
-            let mut analyzer = Analyzer::new(file, sig, check_errors);
-            if analyzer.statements(i + 1, file.pair(i).unwrap()).is_some() {
-                dead.extend(analyzer.flow.dead(&analyzer.escaped));
-            }
-        }
-        i += 1;
-    }
+    analyze(file, check_errors, false, |a| {
+        dead.extend(a.flow.dead(&a.escaped));
+    });
     dead.sort_unstable();
     for i in dead {
         out.push(file.finding(
@@ -39,6 +30,52 @@ pub fn configured(file: &File<'_>, out: &mut Vec<Finding>, settings: &serde_json
             "INEFFASSIGN",
             format!("ineffectual assignment to {}", file.text(i)),
         ));
+    }
+}
+
+/// Function-local binding versions, indexed by the file's token positions.
+/// Addresses and captured variables need alias analysis and remain unknown.
+pub(crate) fn ssa(file: &File<'_>) -> Ssa {
+    let mut result = Ssa::default();
+    analyze(file, false, true, |a| {
+        if let Some(trace) = a.trace {
+            result.extend(trace, &a.flow, &a.escaped);
+        }
+    });
+    result
+}
+
+fn analyze(file: &File<'_>, check_errors: bool, track: bool, mut visit: impl FnMut(Analyzer<'_>)) {
+    let mut i = 0;
+    let mut enclosing = Vec::new();
+    while i < file.tokens.len() {
+        if file.text(i) == "func"
+            && let Some(sig) = signature(file, i)
+        {
+            i = sig.body;
+            let end = file.pair(i).unwrap();
+            // Checking captures scans nested literals as part of each parent.
+            // Bound those rescans without starving later top-level functions.
+            if track {
+                while enclosing.last().is_some_and(|&close| close < i) {
+                    enclosing.pop();
+                }
+                if enclosing.len() >= 32 {
+                    i = end + 1;
+                    continue;
+                }
+                enclosing.push(end);
+            }
+            // Function literals get their own analysis, even inside expressions.
+            let mut analyzer = Analyzer::new(file, sig, check_errors);
+            if track {
+                analyzer.trace = Some(ssa::Trace::new(analyzer.scopes[0].values().copied()));
+            }
+            if analyzer.statements(i + 1, end).is_some() {
+                visit(analyzer);
+            }
+        }
+        i += 1;
     }
 }
 
@@ -57,6 +94,7 @@ struct Analyzer<'a> {
     errors: HashSet<usize>,
     escaped: HashSet<usize>,
     flow: Flow,
+    trace: Option<ssa::Trace>,
     targets: Vec<Target<'a>>,
     labels: HashMap<&'a str, usize>,
 }
@@ -82,6 +120,7 @@ impl<'a> Analyzer<'a> {
             errors: HashSet::new(),
             escaped: HashSet::new(),
             flow: Flow::new(),
+            trace: None,
             targets: vec![],
             labels: HashMap::new(),
         }
@@ -91,6 +130,17 @@ impl<'a> Analyzer<'a> {
     }
     fn read_results(&mut self) {
         for &id in &self.results {
+            if let Some(trace) = &mut self.trace {
+                trace.read(self.flow.current, id, None);
+            } else {
+                self.flow.read(id);
+            }
+        }
+    }
+    fn read(&mut self, id: usize, at: usize) {
+        if let Some(trace) = &mut self.trace {
+            trace.read(self.flow.current, id, Some(at));
+        } else {
             self.flow.read(id);
         }
     }
@@ -125,15 +175,25 @@ impl<'a> Analyzer<'a> {
             if self.escaped.contains(&id) {
                 continue;
             }
-            let slice = f.text(i + 1) == "["
-                && f.pair(i + 1).is_some_and(|j| find(f, i + 2, j, &[":"]) < j);
-            if i < captured_until
-                || (!self.errors.contains(&id)
-                    && (f.text(i - 1) == "&" || f.text(i + 1) == "." || slice))
-            {
+            // SSA versions describe the local binding, not the contents of
+            // its backing store. A selector or slice consumes that version.
+            // Keep ineffassign's broader escape heuristic for its own pass.
+            let aliases = if self.trace.is_some() {
+                let mut start = i;
+                while start > 1 && f.text(start - 1) == "(" {
+                    start -= 1;
+                }
+                f.text(start - 1) == "&"
+            } else {
+                let slice = f.text(i + 1) == "["
+                    && f.pair(i + 1).is_some_and(|j| find(f, i + 2, j, &[":"]) < j);
+                !self.errors.contains(&id)
+                    && (f.text(i - 1) == "&" || f.text(i + 1) == "." || slice)
+            };
+            if i < captured_until || aliases {
                 self.escaped.insert(id);
             } else {
-                self.flow.read(id);
+                self.read(id, i);
             }
         }
     }
@@ -159,6 +219,19 @@ impl<'a> Analyzer<'a> {
             self.read_results();
         }
         self.expr(op + 1, end);
+        // Go evaluates all index and pointer operands before committing any
+        // assignment, e.g. i, xs[i] = next, v uses the old i for the index.
+        if self.trace.is_some() && !var && !short {
+            let mut i = start;
+            while i < op {
+                let next = find(f, i, op, &[","]);
+                let (lhs, until) = unparen(f, i, next);
+                if lhs + 1 != until {
+                    self.expr(i, next);
+                }
+                i = next + 1;
+            }
+        }
         let mut stop = op;
         if var {
             stop = start + 1;
@@ -171,15 +244,12 @@ impl<'a> Analyzer<'a> {
         while i < stop {
             let next = find(f, i, stop, &[","]);
             let arg_end = find(f, rhs, end, &[","]);
-            let mut lhs = i;
-            let mut until = next;
-            while lhs + 1 < until && f.text(lhs) == "(" && f.pair(lhs) == Some(until - 1) {
-                lhs += 1;
-                until -= 1;
-            }
+            let (lhs, until) = unparen(f, i, next);
             let name = f.text(lhs);
             if lhs + 1 != until || !ident(name) {
-                self.expr(i, next);
+                if self.trace.is_none() {
+                    self.expr(i, next);
+                }
             } else if name != "_" {
                 let id = if short || var {
                     Some(*self.scopes.last_mut().unwrap().entry(name).or_insert(lhs))
@@ -193,9 +263,11 @@ impl<'a> Analyzer<'a> {
                         self.errors.insert(id);
                     }
                     if compound {
-                        self.flow.read(id);
+                        self.read(id, lhs);
                     }
-                    if op == end || (short && zero_initializer(f, rhs, arg_end)) {
+                    if let Some(trace) = &mut self.trace {
+                        trace.write(self.flow.current, id, lhs);
+                    } else if op == end || (short && zero_initializer(f, rhs, arg_end)) {
                         self.flow.read(id);
                     } else {
                         self.flow.write(id, lhs);
@@ -351,7 +423,9 @@ impl<'a> Analyzer<'a> {
                 if range == post {
                     self.expr(cond, post);
                 }
-                self.flow.edge(head, exit);
+                if self.trace.is_none() || cond != post {
+                    self.flow.edge(head, exit);
+                }
                 self.flow.then(body);
                 if range < post {
                     self.simple(cond, range, false);
@@ -404,7 +478,7 @@ impl<'a> Analyzer<'a> {
                     j = stop;
                 }
                 self.targets.pop();
-                if !default {
+                if !default && (self.trace.is_none() || f.text(i) != "select") {
                     self.flow.edge(branch, exit);
                 }
                 self.flow.current = exit;
@@ -413,6 +487,14 @@ impl<'a> Analyzer<'a> {
         self.scopes.pop();
         Some(next)
     }
+}
+
+fn unparen(f: &File<'_>, mut lhs: usize, mut until: usize) -> (usize, usize) {
+    while lhs + 1 < until && f.text(lhs) == "(" && f.pair(lhs) == Some(until - 1) {
+        lhs += 1;
+        until -= 1;
+    }
+    (lhs, until)
 }
 
 // A zero initializer with := is commonly used as a bare declaration.
