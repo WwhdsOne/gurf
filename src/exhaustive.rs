@@ -109,6 +109,26 @@ fn directives(f: &File<'_>, at: usize) -> Directives {
     d
 }
 
+// Follow a chain of qualified type declarations. Re-entering the same
+// declaration is a cycle even when the actual type arguments have changed.
+#[derive(Default)]
+struct TypePath {
+    seen: HashSet<String>,
+    bytes: usize,
+}
+impl TypePath {
+    fn visit(&mut self, name: &str, args: &[String]) -> bool {
+        let mut cost = name.len().saturating_add(size_of::<String>());
+        for arg in args {
+            cost = cost
+                .saturating_add(arg.len())
+                .saturating_add(size_of::<String>());
+        }
+        self.bytes = self.bytes.saturating_add(cost);
+        self.bytes <= 4 * 1024 * 1024 && self.seen.insert(name.into())
+    }
+}
+
 #[derive(Default)]
 struct Enums {
     package: String,
@@ -127,10 +147,11 @@ impl Enums {
         }
     }
     fn canonical<'a>(&'a self, mut name: &'a str) -> &'a str {
-        for _ in 0..self.aliases.len() {
-            let Some(target) = self.aliases.get(name) else {
-                break;
-            };
+        let mut path = TypePath::default();
+        while let Some(target) = self.aliases.get(name) {
+            if !path.visit(name, &[]) {
+                return "";
+            }
             name = target;
         }
         name
@@ -864,6 +885,80 @@ mod tests {
             rows[0].message,
             "missing cases in switch of type colors.Shade: colors.Red, colors.Green|colors.Lime"
         );
+    }
+
+    #[test]
+    fn deep_map_aliases_constraints_and_unsigned_bases() {
+        use std::fmt::Write;
+        let mut src = String::new();
+        for i in 0..256 {
+            let next = i + 1;
+            writeln!(src,"type Lookup{i}[K comparable] = Lookup{next}[K]\ntype Set{i} Set{next}\ntype Kind{i} Kind{next}").unwrap();
+        }
+        src.push_str(
+            r#"
+type Lookup256[K comparable] map[K]int
+type Set256 interface{ Shade|Kind0 }
+type Kind256 uint8
+const (Last Kind0=255; Also = ^Kind0(0))
+var a=Lookup0[Shade]{Red:1}
+func f[T Set0](v T){ switch v {case T(Blue):} }
+"#,
+        );
+        let rows = scan(&src, json!({"check":["switch","map"]}));
+        assert_eq!(rows.len(), 2);
+        assert!(
+            rows[0]
+                .message
+                .ends_with("colors.Blue, colors.Green|colors.Lime")
+        );
+        assert!(rows[1].message.ends_with("colors.Last|colors.Also"));
+    }
+
+    #[test]
+    fn cyclic_type_paths_stop_without_hiding_other_findings() {
+        let rows = scan(
+            r#"
+type A[T comparable] = B[T]
+type B[T comparable] = A[T]
+type S U
+type U S
+var broken=A[Shade]{Blue:1}
+func f[T S](x T){switch x{}}
+var valid=map[Shade]int{Red:1}"#,
+            json!({"check":["switch","map"]}),
+        );
+        assert_eq!(rows.len(), 1);
+        assert!(
+            rows[0]
+                .message
+                .starts_with("missing keys in map of key type colors.Shade")
+        );
+    }
+
+    #[test]
+    fn thousands_of_forward_references_and_a_cycle_do_not_recurse() {
+        use std::fmt::Write;
+        let mut src = String::from("const (Alias Shade = n0; ");
+        for i in 0..4096 {
+            write!(src, "n{i}=n{}; c{i}=c{};", i + 1, i + 1).unwrap();
+        }
+        src.push_str("n4096=2; c4096=c0); func f(x Shade){switch x{case Red,Blue,Green:}}");
+        assert!(scan(&src, Value::Null).is_empty());
+    }
+
+    #[test]
+    fn large_real_exponents_keep_precision_when_cancelled() {
+        let rows = scan(
+            r#"
+const large = 1e1000000
+const unit = Shade(large/large)
+const none = Shade(0x1p12000 + 1 - 0x1p12000)
+const pair = Shade((0x1p2147483646 / 0x1p2147483645))
+func f(x Shade){switch x {case none,unit,pair:}}"#,
+            Value::Null,
+        );
+        assert!(rows.is_empty(), "{rows:?}");
     }
 
     #[test]

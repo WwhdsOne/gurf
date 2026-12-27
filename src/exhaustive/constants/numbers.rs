@@ -1,12 +1,12 @@
 //! Go integer operations and exact untyped decimal/hexadecimal fractions.
 //! Bound both operands and results before an exponent or shift allocates.
-use super::Scalar;
+use super::{Budget, Scalar, wide::Wide};
 use num_bigint::BigInt;
 use num_rational::BigRational;
 use num_traits::{One, ToPrimitive, Zero};
 
-const MAX_BITS: u64 = 8192;
-const MAX_EXP: u32 = 2048;
+// go/constant preserves rational arithmetic for small fractions.
+const RATIONAL_BITS: u64 = 1 << 12;
 
 // Going through f64 can turn a value just above or below an f32 midpoint
 // into an exact tie. Compare the original fraction only at such midpoints.
@@ -28,10 +28,12 @@ fn single_precision(q: &BigRational) -> Option<BigRational> {
 }
 
 impl Scalar {
-    pub(super) fn number(raw: &str) -> Option<Self> {
-        if raw.len() > 4096 {
+    pub(super) fn number(raw: &str, budget: &mut Budget) -> Option<Self> {
+        // Go 1.27 types2/literals.go limits numeric source length.
+        if raw.len() > 10_000 {
             return None;
         }
+        budget.charge(1 + (raw.len() as u64).div_ceil(16).pow(2))?;
         let clean = raw.replace('_', "");
         let hex = clean.starts_with("0x") || clean.starts_with("0X");
         let is_float = clean.contains('.')
@@ -48,48 +50,70 @@ impl Scalar {
                 [b'0', ..] => (8, clean.as_str()),
                 _ => (10, clean.as_str()),
             };
-            return Self::Int(BigInt::parse_bytes(digits.as_bytes(), base)?).bounded();
+            return Some(Self::Int(BigInt::parse_bytes(digits.as_bytes(), base)?));
         }
         let digits = if hex { &clean[2..] } else { &clean };
         let (mantissa, exponent) =
             if let Some((m, e)) = digits.split_once(if hex { ['p', 'P'] } else { ['e', 'E'] }) {
-                (m, e.parse::<i32>().ok()?)
+                (m, e.parse::<i64>().ok()?)
             } else {
                 (digits, 0)
             };
         let fraction = mantissa
             .split_once('.')
-            .map_or(0, |(_, digits)| digits.len() as i32);
+            .map_or(0, |(_, digits)| digits.len() as i64);
         let exp = exponent.checked_sub(fraction * if hex { 4 } else { 1 })?;
-        if exp.unsigned_abs() > MAX_EXP {
-            return None;
-        }
         let significant = BigInt::parse_bytes(
             mantissa.replace('.', "").as_bytes(),
             if hex { 16 } else { 10 },
         )?;
-        let scale = BigInt::from(if hex { 2 } else { 10 }).pow(exp.unsigned_abs());
+        let magnitude = exp.unsigned_abs();
+        let steps = u64::from(magnitude.checked_ilog2().unwrap_or(0));
+        budget.charge(64 * (steps + 1))?;
+        if magnitude > RATIONAL_BITS + significant.bits() {
+            return Some(Self::Wide(Wide::literal(significant, exp, hex)?));
+        }
+        let scale = BigInt::from(if hex { 2 } else { 10 }).pow(magnitude as u32);
         let value = if exp < 0 {
             BigRational::new(significant, scale)
         } else {
             BigRational::from_integer(significant * scale)
         };
-        Self::Real(value).bounded()
+        let magnitude = value.numer().bits().abs_diff(value.denom().bits());
+        if magnitude >= RATIONAL_BITS - 1 {
+            let wide = Wide::from_ratio(value.clone())?;
+            if wide.exponent().unsigned_abs() >= RATIONAL_BITS {
+                return Some(Self::Wide(wide));
+            }
+        }
+        Some(Self::Real(value))
     }
 
-    fn bounded(self) -> Option<Self> {
-        let ok = match &self {
-            Self::Int(n) => n.bits() <= MAX_BITS,
-            Self::Real(n) => n.numer().bits() <= MAX_BITS && n.denom().bits() <= MAX_BITS,
-            Self::Text(s) => s.len() <= 65536,
-        };
-        ok.then_some(self)
+    fn limbs(&self) -> u64 {
+        match self {
+            Self::Int(n) => n.bits().div_ceil(64),
+            Self::Real(q) => (q.numer().bits() + q.denom().bits()).div_ceil(64),
+            Self::Wide(_) => 8,
+            Self::Text(s) => s.len().div_ceil(8) as u64,
+        }
+    }
+
+    fn wide(self) -> Option<Wide> {
+        if let Self::Wide(w) = self {
+            Some(w)
+        } else {
+            Wide::from_ratio(self.rational()?)
+        }
     }
 
     fn integer(self) -> Option<BigInt> {
         match self {
             Self::Int(n) => Some(n),
             Self::Real(q) if q.is_integer() => Some(q.to_integer()),
+            Self::Wide(w) => {
+                let q = w.concrete()?;
+                q.is_integer().then(|| q.to_integer())
+            }
             _ => None,
         }
     }
@@ -97,6 +121,7 @@ impl Scalar {
         match self {
             Self::Int(n) => Some(BigRational::from_integer(n)),
             Self::Real(q) => Some(q),
+            Self::Wide(w) => w.concrete(),
             _ => None,
         }
     }
@@ -132,6 +157,10 @@ impl Scalar {
             ("+", v) => Some(v),
             ("-", Self::Int(n)) => Some(Self::Int(-n)),
             ("-", Self::Real(q)) => Some(Self::Real(-q)),
+            ("-", Self::Wide(mut x)) => {
+                x.coeff = -x.coeff;
+                Some(Self::Wide(x))
+            }
             ("^", Self::Int(n)) => {
                 let width: usize = match base {
                     Some("uint8") => 8,
@@ -145,21 +174,33 @@ impl Scalar {
                 } else {
                     (!n) & ((BigInt::one() << width) - 1)
                 };
-                Self::Int(bits).bounded()
+                Some(Self::Int(bits))
             }
             _ => None,
         }
     }
-    pub(super) fn binary(self, op: &str, rhs: Self) -> Option<Self> {
+    pub(super) fn binary(self, op: &str, rhs: Self, budget: &mut Budget) -> Option<Self> {
+        let (x, y) = (self.limbs() + 1, rhs.limbs() + 1);
+        budget.charge(x + y)?;
         if matches!(op, "<<" | ">>") {
             let n = rhs.integer()?.to_usize()?;
-            if n > MAX_BITS as usize {
-                return None;
+            if op == "<<" {
+                let limbs = x.checked_add(n.div_ceil(64) as u64)?;
+                budget.charge(limbs.checked_mul(limbs)?.div_ceil(16))?;
             }
-            let x = self.integer()?;
-            return Self::Int(if op == "<<" { x << n } else { x >> n }).bounded();
+            let value = self.integer()?;
+            return Some(Self::Int(if op == "<<" { value << n } else { value >> n }));
         }
-        match (self, rhs) {
+        if matches!(op, "*" | "/" | "%")
+            || matches!(self, Self::Real(_))
+            || matches!(rhs, Self::Real(_))
+        {
+            budget.charge(x.checked_mul(y)?)?;
+        }
+        if matches!(self, Self::Wide(_)) || matches!(rhs, Self::Wide(_)) {
+            return Some(Self::Wide(self.wide()?.binary(op, rhs.wide()?)?));
+        }
+        Some(match (self, rhs) {
             (Self::Int(x), Self::Int(y)) => Self::Int(match op {
                 "+" => x + y,
                 "-" => x - y,
@@ -178,16 +219,20 @@ impl Scalar {
             }
             (a, b) => {
                 let (x, y) = (a.rational()?, b.rational()?);
-                Self::Real(match op {
+                let result = match op {
                     "+" => x + y,
                     "-" => x - y,
                     "*" => x * y,
                     "/" if !y.is_zero() => x / y,
                     _ => return None,
-                })
+                };
+                if result.numer().bits().max(result.denom().bits()) >= RATIONAL_BITS {
+                    Self::Wide(Wide::from_ratio(result)?)
+                } else {
+                    Self::Real(result)
+                }
             }
-        }
-        .bounded()
+        })
     }
 }
 
@@ -195,20 +240,30 @@ impl Scalar {
 mod tests {
     use super::*;
     #[test]
-    fn reject_excessive_expansion_and_zero_divisors() {
-        assert!(Scalar::number("1e2147483647").is_none());
-        assert!(Scalar::number("0x1p-2147483648").is_none());
-        assert!(
-            Scalar::number("1")
-                .unwrap()
-                .binary("<<", Scalar::number("4294967296").unwrap())
-                .is_none()
-        );
-        assert!(
-            Scalar::number("1.5")
-                .unwrap()
-                .binary("/", Scalar::number("0").unwrap())
-                .is_none()
-        );
+    fn huge_shifts_are_charged_before_allocation() {
+        let mut budget = Budget::default();
+        let int = |i: u64| Scalar::Int(i.into());
+        let shifted = int(1).binary("<<", int(32768), &mut budget).unwrap();
+        assert_eq!(shifted.integer().unwrap().bits(), 32769);
+        assert!(int(1).binary("<<", int(u64::MAX), &mut budget).is_none());
+        assert!(int(1).binary("/", int(0), &mut budget).is_none());
+        assert!(Scalar::number("1e2147483647", &mut budget).is_none());
+        assert!(Scalar::number("1e9223372036854775807", &mut budget).is_none());
+        assert!(Scalar::number("0x1p2147483646", &mut budget).is_some());
+        assert!(Scalar::number("0x1p2147483647", &mut budget).is_none());
+        assert!(Scalar::number("0x1p-2147483649", &mut budget).is_some());
+        assert!(Scalar::number("0x1p-2147483650", &mut budget).is_none());
+    }
+    #[test]
+    fn repeated_squaring_exhausts_work_without_large_allocations() {
+        let mut budget = Budget::default();
+        let mut x = Scalar::Int(2.into());
+        for _ in 0..64 {
+            let Some(next) = x.clone().binary("*", x, &mut budget) else {
+                return;
+            };
+            x = next;
+        }
+        panic!("unbounded multiplication");
     }
 }

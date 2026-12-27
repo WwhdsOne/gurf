@@ -149,6 +149,7 @@ fn scan(
     let mut ends = vec![f.tokens.len()];
     let mut funcs = Vec::<(usize, bool)>::new();
     let mut closures = HashMap::new();
+    let mut prefixes = HashMap::new();
     let mut i = 2;
     while i < f.tokens.len() {
         while funcs.last().is_some_and(|&(end, _)| i >= end) {
@@ -238,13 +239,22 @@ fn scan(
                 scopes.last_mut().unwrap().extend(entries);
             }
             "(" if funcs.last().is_some_and(|&(_, skip)| !skip)
-                && let Some(start) = call_start(f, i, &closures)
+                && let Some(start) = call_start(f, i, &mut closures)
                 && (start == 0 || !matches!(f.text(start - 1), "func" | "defer" | "go")) =>
             {
                 let close = f.pair(i).unwrap();
-                if let Some(sig) = project
-                    .resolve(&s.expr(start, close + 1, &scopes))
-                    .signature
+                // Every call may produce a response. Continue from the last
+                // result instead of re-evaluating every earlier selector.
+                let expr = match prefixes.remove(&start) {
+                    Some((next, ty)) => s.continuation(ty, next, close + 1),
+                    None => s.expr(start, close + 1, &scopes),
+                };
+                let value = project.resolve(&expr);
+                if f.text(close + 1) == "(" || f.text(close + 1) == "." && f.text(close + 3) == "("
+                {
+                    prefixes.insert(start, (close + 1, value.ty));
+                }
+                if let Some(sig) = value.signature
                     && let Some(slot) = sig.results.iter().position(|ty| {
                         ty.contains(RESPONSE) && !ty.contains("ResponseController")
                             || start == i - 1 && helpers.indirect.contains_key(f.text(start))
@@ -466,6 +476,25 @@ func F(get func() *http.Response) {
     println(c.StatusCode)
 }"#;
         assert_eq!(lines(src, false), [7, 9, 9]);
+    }
+
+    #[test]
+    fn long_method_chains_keep_the_final_response_binding() {
+        let src = format!(
+            r#"package p
+import "net/http"
+type Client struct{{}}
+func (c Client) Next() Client {{return c}}
+func (Client) Get() *http.Response {{return nil}}
+func F(c Client) {{
+    a := c{chain}.Get()
+    a.Body.Close()
+    b := c{chain}.Get()
+    println(b.StatusCode)
+}}"#,
+            chain = ".Next()".repeat(192)
+        );
+        assert_eq!(lines(&src, false), [9]);
     }
 
     #[test]

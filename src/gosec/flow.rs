@@ -19,7 +19,7 @@ const NARROW: &str =
     "Potential Integer overflow made by strconv.Atoi result conversion to int16/32";
 const COOKIE: &str = "http.Cookie missing or has insecure Secure, HttpOnly, or SameSite attribute";
 
-fn package(f: &File<'_>, at: usize, alias: &str) -> bool {
+pub(super) fn package(f: &File<'_>, at: usize, alias: &str) -> bool {
     f.text(at) == alias
         && f.text(at + 1) == "."
         && (at == 0 || f.text(at - 1) != ".")

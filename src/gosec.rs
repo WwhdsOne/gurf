@@ -2,6 +2,7 @@
 use crate::{File, Finding};
 use serde_json::Value;
 
+mod config;
 mod flow;
 mod policy;
 mod values;
@@ -9,15 +10,17 @@ pub(crate) use values::conversion;
 
 pub const RULES: &[&str] = &[
     "G102", "G103", "G104", "G106", "G108", "G109", "G110", "G111", "G112", "G114", "G115", "G116",
-    "G117", "G118", "G124", "G203", "G301", "G302", "G303", "G306", "G307", "G401", "G403", "G404",
-    "G405", "G406", "G501", "G502", "G503", "G504", "G505", "G506", "G507", "G601", "G602",
+    "G117", "G118", "G121", "G123", "G124", "G203", "G301", "G302", "G303", "G306", "G307", "G401",
+    "G402", "G403", "G404", "G405", "G406", "G501", "G502", "G503", "G504", "G505", "G506", "G507",
+    "G601", "G602",
 ];
 const MASKS: &[&str] = &["G301", "G302", "G306", "G307"];
 
 pub fn severity(code: &str, message: &str) -> &'static str {
     match code {
         "G103" | "G104" | "G602" => "low",
-        "G108" | "G109" | "G115" | "G116" | "G404" => "high",
+        "G108" | "G109" | "G115" | "G116" | "G121" | "G123" | "G404" => "high",
+        "G402" if !matches!(message, config::PREFER | config::MAY_PREFER) => "high",
         "G118" if message != flow::CANCEL => "high",
         _ => "medium",
     }
@@ -29,6 +32,7 @@ fn confidence(code: &str, message: &str) -> &'static str {
         "G109" | "G110" | "G111" | "G115" | "G116" | "G117" | "G404" | "G601" => "medium",
         "G118" if message == flow::BACKGROUND => "medium",
         "G118" if message == flow::LOOP => "low",
+        "G402" if matches!(message, config::MAY_SKIP | config::MAY_PREFER) => "low",
         _ => "high",
     }
 }
@@ -240,6 +244,7 @@ pub fn check(f: &File<'_>, out: &mut Vec<Finding>, settings: &Value) {
             .any(|id| !matches!(id, "G104" | "G115" | "G117" | "G601") && !MASKS.contains(&id))
     {
         policy::check(f, out, settings);
+        config::check(f, out, settings);
         flow::check(f, out, settings);
         values::check(f, out, settings);
     }
@@ -367,6 +372,47 @@ mod tests {
         let mut out = Vec::new();
         check(&file, &mut out, &settings);
         out.into_iter().map(|f| (f.line, f.code)).collect()
+    }
+
+    #[test]
+    fn config_rules_follow_types_and_filter_individual_fields() {
+        let src = r#"package sample
+import t "crypto/tls"
+func f(flag bool, review Review) {
+ _ = t.Config{MinVersion:t.VersionTLS11}
+ _ = t.Config{PreferServerCipherSuites:false}
+ _ = t.Config{InsecureSkipVerify:flag}
+ _ = t.Config{MaxVersion:t.VersionTLS12} // #nosec G402
+ var v t.Config
+ v.VerifyPeerCertificate=review
+ v.SessionTicketsDisabled=true
+ _ = t.Config{VerifyPeerCertificate:review}
+}"#;
+        assert_eq!(
+            codes(src, json!({"severity":"high","confidence":"high"})),
+            [(4, "G402"), (11, "G123")]
+        );
+        assert_eq!(
+            codes(src, json!({"includes":["G402"]})),
+            [(4, "G402"), (5, "G402"), (6, "G402")]
+        );
+        assert_eq!(codes(src, json!({"includes":["G123"]})), [(11, "G123")]);
+    }
+
+    #[test]
+    fn pattern_constants_are_expanded_without_mistaking_a_prefix_for_the_whole() {
+        let src = r#"package p
+import h "net/http"
+const base = "/"
+const page = base + "landing"
+const loop = loop + loop
+func f(c *h.CrossOriginProtection) {
+ c.AddInsecureBypassPattern(page)
+ c.AddInsecureBypassPattern(base + "*")
+ c.AddInsecureBypassPattern(loop)
+ { c:=local{}; c.AddInsecureBypassPattern("/") }
+}"#;
+        assert_eq!(codes(src, json!({"includes":["G121"]})), [(8, "G121")]);
     }
 
     #[test]

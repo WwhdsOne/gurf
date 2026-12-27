@@ -4,6 +4,7 @@
 use super::syntax::{Expr, Source, Step, callback, end_of, ident, spans, specs};
 use super::{File, HashMap, Path};
 mod generics;
+mod promotion;
 use generics::{Bindings, Parameters, list, parts};
 use std::{
     collections::HashSet,
@@ -32,6 +33,7 @@ pub(crate) struct Package {
     funcs: HashMap<String, Function>,
     values: HashMap<String, Expr>,
     embedded: HashMap<String, Vec<String>>,
+    interfaces: HashSet<String>,
     aliases: HashMap<String, String>,
     shapes: HashMap<String, String>,
     errors: HashSet<String>,
@@ -115,6 +117,9 @@ impl Package {
         }
         if !matches!(f.text(body), "interface" | "struct") || f.text(body + 1) != "{" {
             return;
+        }
+        if f.text(body) == "interface" {
+            self.interfaces.insert(ty.clone());
         }
         for (start, mut end) in spans(f, body + 1, true) {
             if f.text(end - 1).starts_with(['"', '`']) {
@@ -337,69 +342,32 @@ impl<'a> Project<'a> {
     }
 
     pub fn is_error(&mut self, ty: &str) -> bool {
-        // errcheck considers the declared result, including named pointer
-        // types, but doesn't follow an alias at the top level.
         if ty == "error" {
             return true;
         }
-        if !ty.contains('.') || ty.starts_with("[]") {
+        // errcheck tests named results and pointers, but skips direct
+        // aliases. A pointer to an alias still has the target's method set.
+        let (base, _) = parts(ty);
+        let Some((pkg, _)) = base.rsplit_once('.') else {
+            return false;
+        };
+        if ty.starts_with("**")
+            || (!ty.starts_with('*') && self.api(pkg).aliases.contains_key(base))
+        {
             return false;
         }
-        let mut level = vec![(ty.to_owned(), false)];
-        let mut seen = HashSet::new();
-        let mut root = true;
-        while !level.is_empty() {
-            if seen.len() + level.len() > 512 {
-                return false;
-            }
-            let mut next = Vec::new();
-            let mut found = false;
-            for (ty, pointer) in level {
-                let ty = if root { ty } else { self.unalias(ty) };
-                let pointer = pointer || ty.starts_with('*');
-                let plain = ty.trim_start_matches('*');
-                if !seen.insert(plain.to_owned()) {
-                    continue;
-                }
-                if plain == "error" {
-                    if found {
-                        return false;
-                    }
-                    found = true;
-                    continue;
-                }
-                let (name, args) = parts(plain);
-                let Some((pkg, _)) = name.rsplit_once('.') else {
-                    continue;
-                };
-                let api = self.api(pkg);
-                let key = format!("{name}.Error");
-                if api.funcs.contains_key(&key) || api.values.contains_key(&key) {
-                    if found
-                        || !(api.errors.contains(name)
-                            || pointer && api.errors.contains(&format!("*{name}")))
-                    {
-                        return false;
-                    }
-                    found = true;
-                } else if let Some(parents) = api.embedded.get(name) {
-                    if next.len() + parents.len() > 512 {
-                        return false;
-                    }
-                    let bindings = api
-                        .parameters
-                        .get(name)
-                        .map_or_else(Bindings::default, |p| p.bind(args));
-                    next.extend(parents.iter().map(|p| (bindings.apply(p), pointer)));
-                }
-            }
-            if found {
-                return true;
-            }
-            level = next;
-            root = false;
+        let Some((owner, pointer)) = self.owner(ty, "Error") else {
+            return false;
+        };
+        if owner == "error" {
+            return !ty.starts_with('*') || self.unalias(ty.to_owned()) != "*error";
         }
-        false
+        let (name, _) = parts(&owner);
+        let Some((pkg, _)) = name.rsplit_once('.') else {
+            return false;
+        };
+        let api = self.api(pkg);
+        api.errors.contains(name) || pointer && api.errors.contains(&format!("*{name}"))
     }
 
     fn unalias(&mut self, ty: String) -> String {
@@ -409,46 +377,67 @@ impl<'a> Project<'a> {
     // Retain named types for identity and method resolution. Only expand
     // a defined map, slice or function when using its underlying shape.
     fn expand(&mut self, mut ty: String, underlying: bool) -> String {
+        use super::syntax::MAX_TYPE_BYTES;
         if ty.starts_with('@') || ty.starts_with("fn:") {
             return ty;
         }
-        let mut seen = HashSet::new();
+        // Normalize generic definitions before substituting their actuals.
+        // A[T] = B[B[T]] expands B's template once, regardless of how many
+        // copies are reached. Re-entry into an active definition is a cycle.
+        let mut templates = HashMap::<String, String>::new();
+        let mut active = HashSet::new();
+        let mut pending = Vec::<(String, String, Bindings)>::new();
         let mut budget = 256 * 1024;
         loop {
-            let base = ty.trim_start_matches(['*', '[', ']']);
-            let (name, args) = parts(base);
-            let Some((pkg, _)) = name.rsplit_once('.') else {
-                return ty;
-            };
-            let api = self.api(pkg);
-            let Some(target) = api.aliases.get(name).or_else(|| {
-                if underlying && base == ty {
-                    api.shapes.get(name)
-                } else {
-                    None
-                }
-            }) else {
-                return ty;
-            };
-            // Track the instantiated alias, not just its declaration:
-            // Identity[Identity[int]] is finite, while A[T] = *A[T] is not.
-            if ty.len() > budget || !seen.insert(base.to_owned()) {
+            if ty.is_empty() || ty.len() > MAX_TYPE_BYTES || ty.len() > budget {
                 return String::new();
             }
             budget -= ty.len();
-            let next = api
-                .parameters
-                .get(name)
-                .map_or_else(|| target.clone(), |p| p.bind(args).apply(target));
-            if next.is_empty() || next == base {
+            let base = ty.trim_start_matches(['*', '[', ']']);
+            let (name, args) = parts(base);
+            if let Some((pkg, _)) = name.rsplit_once('.') {
+                let api = self.api(pkg);
+                let shape = underlying && pending.is_empty() && base == ty;
+                if let Some(target) = api
+                    .aliases
+                    .get(name)
+                    .or_else(|| if shape { api.shapes.get(name) } else { None })
+                {
+                    let bind = api
+                        .parameters
+                        .get(name)
+                        .map_or_else(Bindings::default, |p| p.bind(args));
+                    let prefix = ty.len() - base.len();
+                    if let Some(template) = templates.get(name) {
+                        let replacement = bind.apply(template);
+                        if replacement.is_empty() {
+                            return String::new();
+                        }
+                        ty.replace_range(prefix.., &replacement);
+                    } else {
+                        if !active.insert(name.to_owned()) {
+                            return String::new();
+                        }
+                        pending.push((name.to_owned(), ty[..prefix].to_owned(), bind));
+                        ty = target.clone();
+                    }
+                    continue;
+                }
+            }
+            let Some((name, mut prefix, bind)) = pending.pop() else {
+                return ty;
+            };
+            active.remove(&name);
+            let replacement = bind.apply(&ty);
+            if replacement.is_empty() {
                 return String::new();
             }
-            ty.replace_range(ty.len() - base.len().., &next);
+            templates.insert(name, ty);
+            prefix.push_str(&replacement);
+            ty = prefix;
         }
     }
 
-    // Search one level of embedded fields at a time. A shallow method
-    // shadows deeper promotions regardless of field declaration order.
     fn member(
         &mut self,
         ty: &str,
@@ -458,109 +447,84 @@ impl<'a> Project<'a> {
         eval: &mut Evaluation,
     ) -> Option<Value> {
         let (name, explicit) = parts(name);
-        let mut frontier = vec![ty.to_owned()];
-        let mut visited = HashSet::new();
-        while !frontier.is_empty() {
-            if visited.len() + frontier.len() > 512 {
-                return None;
-            }
-            let mut next = Vec::new();
-            let mut found = None;
-            for ty in frontier {
-                let ty = self.unalias(ty);
-                let package = ty.starts_with('@');
-                let (prefix, args) = parts(ty.trim_start_matches(['@', '*']));
-                let pkg = if package {
-                    prefix
-                } else if let Some((pkg, _)) = prefix.rsplit_once('.') {
-                    pkg
-                } else {
-                    continue;
-                };
-                if !visited.insert(ty.trim_start_matches('*').to_owned()) {
-                    continue;
-                }
-                let api = self.api(pkg);
-                let key = format!("{prefix}.{name}");
-                let params = api
-                    .parameters
-                    .get(&key)
-                    .or_else(|| api.parameters.get(prefix));
-                let mut bindings = params.map_or_else(Bindings::default, |p| {
-                    p.bind(if package { explicit } else { args })
-                });
-                if let Some(function) = api.funcs.get(&key) {
-                    if found.is_some() {
-                        return None;
+        let package = ty.starts_with('@');
+        let owner;
+        let (prefix, args) = if package {
+            (&ty[1..], "")
+        } else {
+            owner = self.owner(ty, name)?.0;
+            parts(&owner)
+        };
+        let pkg = if package {
+            prefix
+        } else {
+            prefix.rsplit_once('.')?.0
+        };
+        let api = self.api(pkg);
+        let key = format!("{prefix}.{name}");
+        let params = api
+            .parameters
+            .get(&key)
+            .or_else(|| api.parameters.get(prefix));
+        let mut bindings = params.map_or_else(Bindings::default, |p| {
+            p.bind(if package { explicit } else { args })
+        });
+        if let Some(function) = api.funcs.get(&key) {
+            let mut sig = function.signature.clone();
+            let ty = if inputs.is_none() {
+                bindings.apply(&callback(&function.inputs, &sig.results))
+            } else {
+                String::new()
+            };
+            if let Some(inputs) = inputs
+                && package
+                && params.is_some()
+                && !inputs.is_empty()
+            {
+                for (pattern, input) in function.inputs.clone().iter().zip(inputs) {
+                    if !bindings.needs(pattern) {
+                        continue;
                     }
-                    let mut sig = function.signature.clone();
-                    let ty = if inputs.is_none() {
-                        bindings.apply(&callback(&function.inputs, &sig.results))
+                    let key = (std::ptr::from_ref(input), depth);
+                    let actual = if let Some(ty) = eval.operands.get(&key) {
+                        ty.clone()
                     } else {
-                        String::new()
+                        let ty = self.evaluate(input, depth + 1, eval).map(|v| v.ty);
+                        eval.operands.insert(key, ty.clone());
+                        ty
                     };
-                    if let Some(inputs) = inputs
-                        && package
-                        && params.is_some()
-                        && !inputs.is_empty()
-                    {
-                        for (pattern, input) in function.inputs.clone().iter().zip(inputs) {
-                            if !bindings.needs(pattern) {
-                                continue;
-                            }
-                            let key = (std::ptr::from_ref(input), depth);
-                            let actual = if let Some(ty) = eval.operands.get(&key) {
-                                ty.clone()
-                            } else {
-                                let ty = self.evaluate(input, depth + 1, eval).map(|v| v.ty);
-                                eval.operands.insert(key, ty.clone());
-                                ty
-                            };
-                            if let Some(actual) = actual {
-                                bindings.infer(pattern, actual, |t| self.expand(t, true));
-                            }
-                        }
+                    if let Some(actual) = actual {
+                        bindings.infer(pattern, actual, |t| self.expand(t, true));
                     }
-                    for r in &mut sig.results {
-                        *r = bindings.apply(r);
-                    }
-                    if !package
-                        && !args.is_empty()
-                        && let Some(at) = sig.full.find(')')
-                    {
-                        sig.full
-                            .insert_str(at, &format!("[{}]", args.replace(',', ", ")));
-                    }
-                    found = Some(Value {
-                        ty,
-                        signature: Some(sig),
-                    });
-                } else if let Some(mut expr) = api.values.get(&key).cloned() {
-                    if found.is_some() {
-                        return None;
-                    }
-                    expr.base = bindings.apply(&expr.base);
-                    let mut ty = self.evaluate(&expr, depth + 1, eval)?.ty;
-                    if package && !explicit.is_empty() {
-                        ty = self.indexed(ty)?;
-                    }
-                    found = Some(Value {
-                        ty,
-                        signature: None,
-                    });
-                } else if let Some(parents) = api.embedded.get(prefix) {
-                    if next.len() + parents.len() > 512 {
-                        return None;
-                    }
-                    next.extend(parents.iter().map(|p| bindings.apply(p)));
                 }
             }
-            if found.is_some() {
-                return found;
+            for r in &mut sig.results {
+                *r = bindings.apply(r);
             }
-            frontier = next;
+            if !package
+                && !args.is_empty()
+                && let Some(at) = sig.full.find(')')
+            {
+                sig.full
+                    .insert_str(at, &format!("[{}]", args.replace(',', ", ")));
+            }
+            Some(Value {
+                ty,
+                signature: Some(sig),
+            })
+        } else if let Some(mut expr) = api.values.get(&key).cloned() {
+            expr.base = bindings.apply(&expr.base);
+            let mut ty = self.evaluate(&expr, depth + 1, eval)?.ty;
+            if package && !explicit.is_empty() {
+                ty = self.indexed(ty)?;
+            }
+            Some(Value {
+                ty,
+                signature: None,
+            })
+        } else {
+            None
         }
-        None
     }
 
     fn indexed(&mut self, ty: String) -> Option<String> {
@@ -576,7 +540,7 @@ impl<'a> Project<'a> {
     }
 
     fn evaluate(&mut self, expr: &Expr, depth: usize, eval: &mut Evaluation) -> Option<Value> {
-        if depth > 20 || eval.visits >= 2048 {
+        if depth > super::syntax::MAX_OPERAND_DEPTH || eval.visits >= super::syntax::MAX_OPERANDS {
             return None;
         }
         eval.visits += 1;
@@ -791,6 +755,75 @@ func (Mask) Error(n int) string {return ""}"#;
         assert!(project.is_error("*p.Failure"));
         assert!(!project.is_error("*p.Bare"));
         assert!(!project.is_error("*p.Mask"));
+    }
+
+    #[test]
+    fn wide_lookup_handles_duplicates_and_direct_matches_before_children() {
+        let mut d =
+            String::from("package p; type Tip struct {error}; func(Tip) Read()error{return nil};");
+        for i in 0..1200 {
+            d.push_str(&format!("type Member{i} struct{{}};"));
+        }
+        d.push_str("type Wide struct{");
+        for i in 0..1200 {
+            d.push_str(&format!("Member{i};"));
+        }
+        d.push_str("Tip}; type Outer struct{Wide;Tip};var x Wide;var y Outer");
+        assert_eq!(inspect(&d, "x.Read()").ty, "error");
+        assert_eq!(inspect(&d, "y.Read()").ty, "error");
+    }
+
+    #[test]
+    fn repeated_promotions_are_ambiguous_but_alias_pointer_is_an_error() {
+        let d = r#"package p
+type Cause[T any] struct{error}
+type Link[A any] = Cause[[]A]
+type Legacy = Link[int]
+type First struct{Legacy}
+type Second struct{Legacy}
+type Conflict struct{First; Second}
+type Selected struct{First; Legacy}"#;
+        let mut project = Project::new(Path::new(""), "p");
+        let f = File::parse(d).unwrap();
+        project.local.index(&Source::new(&f, "p"));
+        assert!(!project.is_error("p.Conflict"));
+        assert!(project.is_error("p.Selected"));
+        assert!(project.is_error("*p.Legacy"));
+        assert!(!project.is_error("p.Legacy"));
+    }
+
+    #[test]
+    fn expanding_alias_templates_avoids_repeated_instantiation() {
+        let mut d = String::from("package p; type Wrap0[T any]=[]T;");
+        for i in 1..=10 {
+            let prev = i - 1;
+            d.push_str(&format!("type Wrap{i}[T any]=Wrap{prev}[Wrap{prev}[T]];"));
+        }
+        d.push_str(
+            "var labels Wrap10[uint]; type Broken[T any]=Broken[[]T]; var invalid Broken[int]",
+        );
+        assert_eq!(
+            inspect(&d, "labels").ty,
+            format!("{}uint", "[]".repeat(1024))
+        );
+        assert!(inspect(&d, "invalid").ty.is_empty());
+    }
+
+    #[test]
+    fn merged_interface_paths_preserve_a_single_method() {
+        let d = "package p;type Store interface {Save()error};type A interface{Store};type B interface{Store};type Both interface{A;B};var client Both";
+        assert_eq!(inspect(d, "client.Save()").ty, "error");
+    }
+
+    #[test]
+    fn nested_single_argument_inference_scans_the_wrappers_once() {
+        let nested = |x: &str| format!("{}{}{}", "Cell[".repeat(1024), x, "]".repeat(1024));
+        let d = format!(
+            "package p;type Cell[T any] struct{{V T}};func Get[T any](x {})T{{panic(0)}};var arg {}",
+            nested("T"),
+            nested("error")
+        );
+        assert_eq!(inspect(&d, "Get(arg)").ty, "error");
     }
 
     #[test]

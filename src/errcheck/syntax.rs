@@ -161,7 +161,10 @@ pub(crate) struct Func {
     pub results: Vec<String>,
 }
 
-pub(super) const MAX_TYPE_BYTES: usize = 16_384;
+pub(crate) const MAX_TYPE_BYTES: usize = 16_384;
+pub(super) const MAX_OPERAND_DEPTH: usize = 20;
+pub(super) const MAX_OPERANDS: usize = 2048;
+const MAX_EXPR_BYTES: usize = 64 * 1024;
 
 // Keep both lists bracketed so a callback returning a tuple occupies one
 // type argument, even inside a slice, a map or a higher-order callback.
@@ -326,13 +329,33 @@ impl<'a> Source<'a> {
         }
         let head = f.text(i);
         if head == "func" && f.text(i + 1) == "(" {
-            let inputs = self
-                .fields_at(i + 1, depth + 1)
-                .into_iter()
-                .map(|(_, ty)| ty)
-                .collect::<Vec<_>>();
-            let (results, end) = self.results_at(f.pair(i + 1).unwrap() + 1, depth + 1);
-            ty.push_str(&callback(&inputs, &results));
+            // A returned function continues the same type. Append the input
+            // lists once and close all outputs after reading the leaf result.
+            let mut pending = 0;
+            loop {
+                let inputs = self.fields_at(i + 1, depth + 1);
+                ty.push_str("fn:[in[");
+                for (n, (_, input)) in inputs.into_iter().enumerate() {
+                    if n > 0 {
+                        ty.push(',');
+                    }
+                    ty.push_str(&input);
+                }
+                ty.push_str("],out[");
+                pending += 1;
+                i = f.pair(i + 1).unwrap() + 1;
+                if ty.len() + 2 * pending > MAX_TYPE_BYTES {
+                    return (String::new(), i);
+                }
+                if f.text(i) != "func" || f.text(i + 1) != "(" || newline(f, i) {
+                    break;
+                }
+            }
+            let (results, end) = self.results_at(i, depth + 1);
+            ty.push_str(&results.join(","));
+            for _ in 0..pending {
+                ty.push_str("]]");
+            }
             return (ty, end);
         }
         if !ident(head)
@@ -484,10 +507,47 @@ impl<'a> Source<'a> {
     }
 
     pub fn expr(&self, i: usize, end: usize, scopes: &[Scope]) -> Expr {
-        self.expression(i, end, scopes, 0)
+        let mut args = None;
+        let mut root = self.expression(i, end, scopes, &mut args);
+        let Some(open) = args else { return root };
+        // Parse operand lists iteratively. No recursive descent through
+        // nested calls, and no extra work beyond the evaluator's budget.
+        let mut pending = vec![(&mut root, open, 0)];
+        let mut left = MAX_OPERANDS;
+        while let Some((parent, open, depth)) = pending.pop() {
+            if depth >= MAX_OPERAND_DEPTH || left == 0 || parent.steps.is_empty() {
+                continue;
+            }
+            let fields = spans(self.f, open, false);
+            if fields.len() > left {
+                continue;
+            }
+            left -= fields.len();
+            let mut nested = Vec::new();
+            let args = fields
+                .into_iter()
+                .map(|(a, b)| {
+                    let mut child = None;
+                    let expr = self.operand(a, b, scopes, &mut child);
+                    nested.push(child);
+                    expr
+                })
+                .collect();
+            parent.steps.insert(0, Step::Arguments(args));
+            if let Step::Arguments(args) = &mut parent.steps[0]
+                && let Some(items) = Arc::get_mut(args)
+            {
+                for (item, open) in items.iter_mut().zip(nested) {
+                    if let Some(open) = open {
+                        pending.push((item, open, depth + 1));
+                    }
+                }
+            }
+        }
+        root
     }
 
-    fn operand(&self, i: usize, end: usize, scopes: &[Scope], depth: usize) -> Expr {
+    fn operand(&self, i: usize, end: usize, scopes: &[Scope], args: &mut Option<usize>) -> Expr {
         let f = self.f;
         if let Some(ty) = default_literal(f, i, end) {
             return Expr::ty(ty.to_owned());
@@ -499,43 +559,56 @@ impl<'a> Source<'a> {
         {
             return Expr::ty(f.text(i).to_owned());
         }
-        self.expression(i, end, scopes, depth)
+        self.expression(i, end, scopes, args)
     }
 
-    fn expression(&self, mut i: usize, end: usize, scopes: &[Scope], depth: usize) -> Expr {
+    fn expression(
+        &self,
+        mut i: usize,
+        mut end: usize,
+        scopes: &[Scope],
+        args: &mut Option<usize>,
+    ) -> Expr {
         let f = self.f;
-        let address = f.text(i) == "&";
-        while i < end && matches!(f.text(i), "&" | "*") {
+        let mut groups = vec![];
+        let mut address;
+        loop {
+            address = f.text(i) == "&";
+            while i < end && matches!(f.text(i), "&" | "*") {
+                i += 1;
+            }
+            if i >= end {
+                return Expr::default();
+            }
+            if f.text(i) != "(" {
+                break;
+            }
+            let close = f.pair(i).unwrap();
+            if close >= end {
+                return Expr::default();
+            }
+            groups.push((end, address));
             i += 1;
-        }
-        if i >= end {
-            return Expr::default();
+            end = close;
         }
         let first = f.text(i);
-        if matches!(first, "new" | "make") && f.text(i + 1) == "(" && f.pair(i + 1) == Some(end - 1)
+        let (ty, next) = self.ty(i);
+        let mut expr = if matches!(first, "new" | "make")
+            && f.text(i + 1) == "("
+            && f.pair(i + 1) == Some(end - 1)
         {
             let mut ty = self.ty(i + 2).0;
             if first == "new" {
                 ty.insert(0, '*');
             }
-            return Expr::ty(ty);
-        }
-        let (ty, next) = self.ty(i);
-        let mut expr = if first == "(" {
-            let close = f.pair(i).unwrap();
-            if depth >= 16 || close >= end {
-                return Expr::default();
-            }
-            // Preserve following selectors and calls, e.g. (q.Stop)() or
-            // (factory())(). The grouped subexpression is evaluated first.
-            let grouped = self.expression(i + 1, close, scopes, depth + 1);
-            i = close + 1;
-            grouped
+            i = end;
+            Expr::ty(ty)
         } else if f.text(next) == "{" && next < end {
             i = f.pair(next).unwrap() + 1;
             Expr::ty(ty)
         } else if matches!(first, "[" | "map" | "func") {
-            return Expr::ty(ty);
+            i = end;
+            Expr::ty(ty)
         } else if let Some(e) = scopes.iter().rev().find_map(|s| s.get(first)) {
             i += 1;
             e.clone()
@@ -547,10 +620,53 @@ impl<'a> Source<'a> {
         } else {
             return Expr::default();
         };
+        // Charge existing variable chains and every group to the same
+        // expression budget. Shared operand arrays are charged separately.
+        let mut remaining = MAX_EXPR_BYTES
+            .saturating_sub(std::mem::size_of_val(expr.steps.as_slice()))
+            .saturating_sub(expr.base.len());
+        for step in &expr.steps {
+            if let Step::Field(name) | Step::Call(name, _) = step {
+                remaining = remaining.saturating_sub(name.len());
+            }
+        }
+        loop {
+            expr = self.suffix(expr, i, end, args, &mut remaining);
+            if address {
+                if remaining < std::mem::size_of::<Step>() {
+                    return Expr::default();
+                }
+                remaining -= std::mem::size_of::<Step>();
+                expr.steps.push(Step::Address);
+            }
+            let Some((outer, addr)) = groups.pop() else {
+                return expr;
+            };
+            i = end + 1;
+            end = outer;
+            address = addr;
+        }
+    }
+
+    pub(crate) fn continuation(&self, ty: String, start: usize, end: usize) -> Expr {
+        let mut remaining = MAX_EXPR_BYTES.saturating_sub(ty.len());
+        self.suffix(Expr::ty(ty), start, end, &mut None, &mut remaining)
+    }
+
+    fn suffix(
+        &self,
+        mut expr: Expr,
+        mut i: usize,
+        end: usize,
+        arguments: &mut Option<usize>,
+        remaining: &mut usize,
+    ) -> Expr {
+        let f = self.f;
         while i < end {
-            if expr.steps.len() >= super::MAX_STEPS {
+            if *remaining < std::mem::size_of::<Step>() {
                 return Expr::default();
             }
+            *remaining -= std::mem::size_of::<Step>();
             if f.text(i) == "[" {
                 expr.steps.push(Step::Index);
                 i = f.pair(i).unwrap() + 1;
@@ -559,6 +675,7 @@ impl<'a> Source<'a> {
             if f.text(i) == "." {
                 i += 1;
                 if f.text(i) == "(" {
+                    *arguments = None;
                     expr = Expr::ty(self.ty(i + 1).0);
                     i = f.pair(i).unwrap() + 1;
                     continue;
@@ -570,6 +687,9 @@ impl<'a> Source<'a> {
             } else {
                 ""
             };
+            if name.len() > *remaining {
+                return Expr::default();
+            }
             let mut call = name.to_owned();
             if f.text(i) == "[" && expr.steps.is_empty() && expr.base.starts_with('@') {
                 let next = f.pair(i).unwrap() + 1;
@@ -583,17 +703,13 @@ impl<'a> Source<'a> {
                     }
                 }
             }
+            let Some(left) = remaining.checked_sub(call.len()) else {
+                return Expr::default();
+            };
+            *remaining = left;
             if i < end && f.text(i) == "(" {
-                if depth < 6
-                    && expr.steps.is_empty()
-                    && expr.base.starts_with('@')
-                    && f.text(i + 1) != ")"
-                {
-                    let arguments = spans(f, i, false)
-                        .into_iter()
-                        .map(|(a, b)| self.operand(a, b, scopes, depth + 1))
-                        .collect();
-                    expr.steps.push(Step::Arguments(arguments));
+                if expr.steps.is_empty() && expr.base.starts_with('@') && f.text(i + 1) != ")" {
+                    *arguments = Some(i);
                 }
                 expr.steps.push(Step::Call(call, 0));
                 i = f.pair(i).unwrap() + 1;
@@ -602,9 +718,6 @@ impl<'a> Source<'a> {
             } else {
                 return Expr::default();
             }
-        }
-        if address {
-            expr.steps.push(Step::Address);
         }
         expr
     }

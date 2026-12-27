@@ -1,11 +1,27 @@
 //! Evaluate a package's constant declarations after all its files have
 //! been indexed. Lookup order must not change the order of diagnostics.
 mod numbers;
+mod wide;
 use super::{Enums, directives, generic, ident};
 use crate::File;
 use num_bigint::BigInt;
 use num_rational::BigRational;
 use std::collections::HashMap;
+
+// Charge token traversal, operand lengths, and BigInt arithmetic in
+// approximate 64-bit limb operations, separately from cached bytes.
+struct Budget(u64);
+impl Default for Budget {
+    fn default() -> Self {
+        Self(8 * 1024 * 1024)
+    }
+}
+impl Budget {
+    fn charge(&mut self, cost: u64) -> Option<()> {
+        self.0 = self.0.checked_sub(cost)?;
+        Some(())
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Definition<'a> {
@@ -118,9 +134,10 @@ impl<'a> Declarations<'a> {
             db,
             memo: vec![None; self.list.len()],
             byte_budget: 4 * 1024 * 1024,
+            budget: Budget::default(),
         };
         for id in 0..self.list.len() {
-            eval.resolve(id, 0);
+            eval.resolve(id);
         }
         let memo = eval.memo;
         for (def, cached) in self.list.iter().zip(memo) {
@@ -130,6 +147,7 @@ impl<'a> Declarations<'a> {
                     match v.value {
                         Scalar::Int(n) => n.to_string(),
                         Scalar::Real(n) => n.to_string(),
+                        Scalar::Wide(n) => format!("{}p{}", n.coeff, n.shift),
                         Scalar::Text(text) => format!("{text:?}"),
                     },
                 )
@@ -162,6 +180,7 @@ impl<'a> Declarations<'a> {
 enum Scalar {
     Int(BigInt),
     Real(BigRational),
+    Wide(wide::Wide),
     Text(Vec<u8>),
 }
 
@@ -219,19 +238,42 @@ struct Evaluator<'a, 's> {
     // None = unseen. Some(None) = visiting or not evaluable.
     memo: Vec<Option<Option<Constant>>>,
     byte_budget: usize,
+    budget: Budget,
 }
 impl Evaluator<'_, '_> {
-    fn resolve(&mut self, id: usize, depth: usize) -> Option<Constant> {
-        if let Some(cached) = &self.memo[id] {
-            return cached.clone();
+    fn resolve(&mut self, root: usize) {
+        if self.memo[root].is_some() {
+            return;
         }
-        if depth > 48 {
-            return None;
+        // Resolve the declaration graph iteratively. A back-edge sees the
+        // visiting marker instead of recursing into a cyclic initializer.
+        let mut pending = vec![(root, self.defs.list[root].start)];
+        self.memo[root] = Some(None);
+        while let Some((id, next)) = pending.last_mut() {
+            let def = self.defs.list[*id];
+            if *next < def.end {
+                if self.budget.charge(1).is_none() {
+                    return;
+                }
+                let word = def.file.text(*next);
+                *next += 1;
+                if let Some(&dep) = self.defs.by_name.get(word)
+                    && self.memo[dep].is_none()
+                {
+                    self.memo[dep] = Some(None);
+                    pending.push((dep, self.defs.list[dep].start));
+                }
+            } else {
+                let id = *id;
+                pending.pop();
+                self.memo[id] = Some(self.evaluate(def));
+            }
         }
-        self.memo[id] = Some(None);
-        let def = self.defs.list[id];
+    }
+
+    fn evaluate(&mut self, def: Definition<'_>) -> Option<Constant> {
         let mut i = def.start;
-        let mut value = self.expression(def, &mut i, 0, depth + 1)?;
+        let mut value = self.expression(def, &mut i, 0, 0)?;
         if i != def.end {
             return None;
         }
@@ -243,25 +285,35 @@ impl Evaluator<'_, '_> {
         }
         let bytes = match &value.value {
             Scalar::Text(s) => s.len(),
+            Scalar::Wide(_) => 72,
             Scalar::Int(n) => n.bits().div_ceil(8) as usize,
             Scalar::Real(q) => (q.numer().bits() + q.denom().bits()).div_ceil(8) as usize,
         };
+        // Decimal output for a very large integer also costs work when
+        // thousands of aliases reuse a single memoized initializer.
+        if matches!(value.value, Scalar::Int(_) | Scalar::Real(_)) {
+            let limbs = (bytes as u64).div_ceil(8);
+            self.budget
+                .charge(1 + limbs.checked_mul(limbs)?.div_ceil(64))?;
+        }
         self.byte_budget = self.byte_budget.checked_sub(bytes)?;
-        self.memo[id] = Some(Some(value.clone()));
         Some(value)
     }
 
     fn base<'b>(&'b self, mut ty: &'b str) -> Option<&'b str> {
-        for _ in 0..32 {
+        let mut path = super::TypePath::default();
+        loop {
             if let Some(b) = generic::basic(ty) {
                 return Some(b);
             }
             let parent = self.db.generic.bases.get(ty)?;
+            if !path.visit(ty, &[]) {
+                return None;
+            }
             ty = parent
                 .rsplit_once('.')
                 .map_or(parent.as_str(), |(_, id)| id);
         }
-        None
     }
 
     fn expression(
@@ -289,7 +341,7 @@ impl Evaluator<'_, '_> {
             _ if token.starts_with(|c: char| c.is_ascii_digit()) || token == "." => {
                 let (raw, last) = crate::goconst::number(f, at);
                 *i = last + 1;
-                Constant::untyped(Scalar::number(raw)?)
+                Constant::untyped(Scalar::number(raw, &mut self.budget)?)
             }
             _ if token.starts_with(['"', '`', '\'']) => {
                 let body = token.get(1..token.len().checked_sub(1)?)?;
@@ -343,7 +395,9 @@ impl Evaluator<'_, '_> {
                     arg
                 }
             }
-            _ => self.resolve(*self.defs.by_name.get(token)?, depth + 1)?,
+            _ => self.memo[*self.defs.by_name.get(token)?]
+                .as_ref()?
+                .clone()?,
         };
         while *i < def.end {
             let op = f.text(*i);
@@ -371,7 +425,7 @@ impl Evaluator<'_, '_> {
                     rhs.value = rhs.value.converted(base)?;
                 }
             }
-            value.value = value.value.binary(op, rhs.value)?;
+            value.value = value.value.binary(op, rhs.value, &mut self.budget)?;
             if let Some(base @ ("float32" | "float64")) = self.base(&value.ty) {
                 value.value = value.value.converted(base)?;
             }

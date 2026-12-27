@@ -504,6 +504,11 @@ fn main() -> io::Result<()> {
     fixture_in("valuepolicy", 12, "off", "filter.yml")?;
     fixture("marshalpolicy", 7)?;
     fixture_in("marshalpolicy", 4, "off", "custom.yml")?;
+    fixture("precision", 2)?;
+    fixture("widetypes", 10)?;
+    fixture("deepcalls", 8)?;
+    fixture("configpolicy", 38)?;
+    fixture_in("configpolicy", 27, "off", "filter.yml")?;
     for (path, checks) in selected {
         compare_modules(path, checks, diff)?;
     }

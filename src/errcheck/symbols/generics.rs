@@ -73,12 +73,29 @@ impl Bindings {
             }
             budget -= cost;
             let (mut p, mut a) = (formal.as_str(), value.as_str());
-            while let Some(prefix) = ["[]", "*"]
-                .into_iter()
-                .find(|s| p.starts_with(s) && a.starts_with(s))
-            {
-                p = &p[prefix.len()..];
-                a = &a[prefix.len()..];
+            // A chain of one-argument constructors has no sibling spans.
+            // Peel its matching layers in-place rather than copying and
+            // charging the entire suffix at every layer.
+            let single = !p.contains(',') && !a.contains(',');
+            loop {
+                if let Some(prefix) = ["[]", "*"]
+                    .into_iter()
+                    .find(|s| p.starts_with(s) && a.starts_with(s))
+                {
+                    p = &p[prefix.len()..];
+                    a = &a[prefix.len()..];
+                    continue;
+                }
+                if !single {
+                    break;
+                }
+                let (left, inner) = parts(p);
+                let (right, actual) = parts(a);
+                if left != right || inner.is_empty() || actual.is_empty() {
+                    break;
+                }
+                p = inner;
+                a = actual;
             }
             if a.is_empty() || p.is_empty() {
                 continue;

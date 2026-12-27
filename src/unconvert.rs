@@ -139,18 +139,25 @@ impl Types {
     }
     // Named types remain distinct. Only aliases are interchangeable.
     fn normalize(&self, mut name: String, underlying: bool) -> String {
-        for _ in 0..16 {
-            let base = name.trim_start_matches(['*', '[', ']']);
+        let mut seen = HashSet::new();
+        let mut offset = 0;
+        loop {
+            let base = name[offset..].trim_start_matches(['*', '[', ']']);
             if base.is_empty() {
                 return String::new();
             }
-            if let Some(next) = self.definitions.get(base)
+            if let Some((key, next)) = self.definitions.get_key_value(base)
                 && (underlying || self.aliases.contains(base))
             {
-                if next.is_empty() {
+                // Only scan a pointer/slice prefix once, even across many aliases.
+                offset = name.len() - base.len();
+                if next.is_empty()
+                    || !seen.insert(key)
+                    || offset + next.len() > crate::errcheck::syntax::MAX_TYPE_BYTES
+                {
                     return String::new();
                 }
-                name.replace_range(name.len() - base.len().., next);
+                name.replace_range(offset.., next);
                 continue;
             }
             let leaf = base.rsplit('.').next().unwrap();
@@ -168,7 +175,6 @@ impl Types {
             }
             return name;
         }
-        String::new()
     }
 }
 
@@ -663,6 +669,24 @@ mod tests {
     }
     fn lines(src: &str, settings: Value) -> Vec<usize> {
         scan(src, settings).into_iter().map(|d| d.line).collect()
+    }
+
+    #[test]
+    fn alias_expansion_stops_at_the_definition_or_a_cycle() {
+        let mut types = Types::default();
+        let mut alias = |key: String, target: String| {
+            types.aliases.insert(key.clone());
+            types.definitions.insert(key, target);
+        };
+        alias("C0".into(), "byte".into());
+        for i in 1..=1024 {
+            alias(format!("C{i}"), format!("C{}", i - 1));
+        }
+        alias("A".into(), "*B".into());
+        alias("B".into(), "[]A".into());
+        alias("Rows".into(), "[]C1024".into());
+        assert_eq!(types.normalize("*Rows".into(), false), "*[]uint8");
+        assert!(types.normalize("A".into(), false).is_empty());
     }
 
     #[test]

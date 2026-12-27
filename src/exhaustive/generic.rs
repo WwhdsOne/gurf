@@ -1,6 +1,6 @@
 //! Extra type information used only for enum type sets. Keep type parameter
 //! names scoped to a function and preserve the declaration order of terms.
-use super::{Lookup, Span};
+use super::{Lookup, Span, TypePath};
 use crate::errcheck::syntax::{Func, Source, ident, spans};
 use std::collections::{HashMap, HashSet};
 
@@ -174,7 +174,8 @@ impl Types {
 impl Lookup<'_> {
     fn underlying(&mut self, local: &str, ty: &str) -> Option<String> {
         let mut ty = ty.to_owned();
-        for _ in 0..32 {
+        let mut path = TypePath::default();
+        while path.visit(&ty, &[]) {
             if let Some(b) = basic(&ty) {
                 return Some(b.into());
             }
@@ -187,7 +188,8 @@ impl Lookup<'_> {
     // A new type based on a constraint interface retains the embedded
     // terms. A new integer type does not inherit the base enum's constants.
     fn interface_terms(&mut self, local: &str, mut name: String) -> Option<Vec<String>> {
-        for _ in 0..32 {
+        let mut path = TypePath::default();
+        while path.visit(&name, &[]) {
             let (path, id) = name.rsplit_once('.')?;
             let data = self.get(local, path, id);
             if let Some(terms) = data.generic.constraints.get(id) {
@@ -261,7 +263,8 @@ impl Lookup<'_> {
     }
 
     fn instantiate(&mut self, local: &str, mut app: Application) -> Option<Template> {
-        for _ in 0..16 {
+        let mut path = TypePath::default();
+        while path.visit(&app.name, &app.args) {
             let mut template = self.template(local, &app.name)?;
             if template.params.len() != app.args.len() {
                 return None;

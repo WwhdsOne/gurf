@@ -25,13 +25,13 @@ The formatters received identical temporary source trees. The sample includes `_
 
 </details>
 
-## 22,914 matching diagnostics in 1.998 s
+## 22,914 matching diagnostics in 2.094 s
 
-Gurf checked eight Go modules in **1.998 s** at the median. [golangci-lint v2.14.0](https://github.com/golangci/golangci-lint/releases/tag/v2.14.0) took **6.228 s** with [the same 31 checks](testdata/combined.yml). Gurf processed this workload at **3.12× the throughput**.
+Gurf checked eight Go modules in **2.094 s** at the median. [golangci-lint v2.14.0](https://github.com/golangci/golangci-lint/releases/tag/v2.14.0) took **6.452 s** with [the same 31 checks](testdata/combined.yml). Gurf processed this workload at **3.08× the throughput**.
 
 [All five timed runs](docs/combined-benchmark.csv) matched on linter, module-relative path, line, byte column, message and severity. We counted each occurrence, including duplicates. Gurf ran with an empty `PATH` and could read locally cached dependencies. Both tools restricted `gosec` to the unchecked-error rule `G104`.
 
-With [eight type-related checks](testdata/types.yml) enabled separately, all 3,970 diagnostics matched. They are already included in the total above. Eight isolated fixtures add 94 matching diagnostics. The newest examples cover [recursive generic types](benchmarks/fixtures/deeptypes/), [indirect calls](benchmarks/fixtures/indirect/) and [large integer and rational constants](benchmarks/fixtures/bigconst/). See the [comparison driver](benchmarks/README.md) and [module results](benchmarks/results.txt).
+With [eight type-related checks](testdata/types.yml) enabled separately, all 3,970 diagnostics matched. They are already included in the total above. Eleven isolated fixtures add 114 matching diagnostics. The newest examples cover [promoted methods and type aliases](benchmarks/fixtures/widetypes/), [long call chains](benchmarks/fixtures/deepcalls/) and [constant expressions with large exponents](benchmarks/fixtures/precision/). See the [comparison driver](benchmarks/README.md) and [module results](benchmarks/results.txt).
 
 <details>
 <summary>Reproduce the 31-check benchmark</summary>
@@ -83,7 +83,7 @@ Gurf looks for `.golangci.yml`, `.golangci.yaml`, `.golangci.json` or `.golangci
 - `config audit` lists the active native checks and reports explicit settings that cannot be applied. It exits 1 for migration warnings. Keep the original CI job until you have compared the results on your project.
 - `run --strict-config` stops with exit 2 on migration warnings. A clean audit confirms that Gurf recognized the options. Individual analyzers can still produce different findings.
 - Gurf resolves declarations using the module, `go.work` members, local `replace` targets, `vendor` and cached modules. Imports use the same build tags as the main package. Use `GOWORK=off` to disable workspace discovery or set it to an absolute work file path. Gurf never downloads dependencies or launches Go. Gurf follows transitive requirements through available local manifests. Missing cache entries, deeply recursive types and dynamic dispatch can lead to missed findings.
-- Gurf recognizes 35 `gosec` rule IDs. Separate fixtures check [stream copies, integer conversions and slice bounds](benchmarks/fixtures/valuepolicy/), [serialization tags](benchmarks/fixtures/marshalpolicy/) and [context lifetimes](benchmarks/fixtures/flowpolicy/). Indirect data flow can still lead to differences. Keep the original security checks in CI. Omitting `includes` or selecting an unimplemented rule triggers a migration warning in `config audit` and stops `run --strict-config`.
+- Gurf recognizes 38 of the 61 `gosec` rule IDs in the v2.14.0 schema. Separate fixtures check [TLS settings and constant cross-origin patterns](benchmarks/fixtures/configpolicy/), [stream copies, integer conversions and slice bounds](benchmarks/fixtures/valuepolicy/), [serialization tags](benchmarks/fixtures/marshalpolicy/) and [context lifetimes](benchmarks/fixtures/flowpolicy/). Indirect data flow can still lead to differences. Keep the original security checks in CI. Omitting `includes` or selecting an unimplemented rule triggers a migration warning in `config audit` and stops `run --strict-config`.
 
 ```sh
 gurf linters

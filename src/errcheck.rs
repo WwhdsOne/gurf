@@ -61,15 +61,16 @@ fn check(f: &File<'_>, out: &mut Vec<Finding>) {
 }
 
 pub(crate) fn start_of(f: &File<'_>, i: usize) -> usize {
-    callee_head(f, i).unwrap_or(i)
+    callee_head(f, i, None)
 }
 
-// Match the expression parser's bound. A chain of returned functions should
-// not require walking an ever longer prefix for each successive pair of ().
-const MAX_STEPS: usize = 40;
-fn callee_head(f: &File<'_>, mut i: usize) -> Option<usize> {
-    for _ in 0..=MAX_STEPS {
+// Prefixes already visited in token order need not be walked a second time.
+fn callee_head(f: &File<'_>, mut i: usize, known: Option<&HashMap<usize, usize>>) -> usize {
+    loop {
         if matches!(f.text(i), ")" | "]") {
+            if let Some(&start) = known.and_then(|heads| heads.get(&i)) {
+                return start;
+            }
             let open = f.pair(i).unwrap();
             i = if open > 0
                 && f.tokens[open - 1].line == f.tokens[open].line
@@ -86,10 +87,9 @@ fn callee_head(f: &File<'_>, mut i: usize) -> Option<usize> {
         } else if i >= 2 && f.text(i - 1) == "." {
             i -= 2;
         } else {
-            return Some(i);
+            return i;
         }
     }
-    None
 }
 
 fn callable(f: &File<'_>, start: usize, open: usize) -> bool {
@@ -110,27 +110,28 @@ fn callable(f: &File<'_>, start: usize, open: usize) -> bool {
 pub(crate) fn call_start(
     f: &File<'_>,
     open: usize,
-    closures: &HashMap<usize, usize>,
+    heads: &mut HashMap<usize, usize>,
 ) -> Option<usize> {
     let prev = open.checked_sub(1)?;
     if f.tokens[prev].line != f.tokens[open].line {
         return None;
     }
-    if f.text(prev) == "}" {
-        return closures.get(&prev).copied();
-    }
-    if !ident(f.text(prev)) && !matches!(f.text(prev), ")" | "]") {
+    if !ident(f.text(prev)) && !matches!(f.text(prev), ")" | "]" | "}") {
         return None;
     }
-    let start = callee_head(f, prev)?;
-    if start > 0
-        && f.text(start) == "("
-        && f.text(start - 1) == "}"
-        && f.tokens[start].line == f.tokens[start - 1].line
-    {
-        return closures.get(&(start - 1)).copied();
+    let start = if f.text(prev) == "}" {
+        *heads.get(&prev)?
+    } else {
+        callee_head(f, prev, Some(heads))
+    };
+    if !callable(f, start, open) {
+        return None;
     }
-    callable(f, start, open).then_some(start)
+    let close = f.pair(open)?;
+    if matches!(f.text(close + 1), "(" | "." | "[") {
+        heads.insert(close, start);
+    }
+    Some(start)
 }
 
 pub(crate) fn bind_var(s: &Source<'_>, scopes: &mut [Scope], start: usize) {
@@ -461,7 +462,7 @@ fn scan<'a>(
             ":=" | "=" if i > 0 && (t.text == ":=" || audit || settings["check-blank"] == true) => {
                 a.assignment(i)
             }
-            "(" if let Some(start) = call_start(f, i, &closures) => {
+            "(" if let Some(start) = call_start(f, i, &mut closures) => {
                 if !literals.last().copied().unwrap_or_default()
                     && statement(f, start, f.pair(i).unwrap())
                 {
@@ -543,18 +544,68 @@ func F(cb func() error) {
     }
 
     #[test]
-    fn long_callback_chains_stop_at_the_expression_limit() {
+    fn long_callback_chains_reuse_prior_call_heads() {
         let src = format!(
             "package p; type Chain func() Chain; func F(next Chain) {{ next{} }}",
-            "()".repeat(MAX_STEPS * 4)
+            "()".repeat(256)
         );
         let f = File::parse(&src).unwrap();
         let last = f.tokens.len() - 3;
         assert_eq!(f.text(last), "(");
-        assert_eq!(call_start(&f, last, &HashMap::new()), None);
+        let mut heads = HashMap::new();
+        let first = last - 2 * 255 - 1;
+        for i in (first + 1..=last).step_by(2) {
+            assert_eq!(call_start(&f, i, &mut heads), Some(first));
+        }
+        assert_eq!(heads.len(), 255);
         let mut out = vec![];
         check(&f, &mut out);
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn deep_chains_grouped_selectors_and_callbacks_keep_the_leaf_type() {
+        let src = format!(
+            r#"package p
+type R struct{{}}
+func (r R) Next() R {{ return r }}
+func (R) Stop() error {{ return nil }}
+func (R) Done() bool {{ return true }}
+func Keep[T any](v T) T {{ return v }}
+func F(r R, cb {callbacks}error, other {callbacks}bool, e error) {{
+    r{chain}.Stop()
+    r{chain}.Done()
+    {groups}r{suffix}.Stop()
+    cb{calls}
+    other{calls}
+    {keep}e{close}
+}}"#,
+            callbacks = "func(uint) ".repeat(72),
+            chain = ".Next()".repeat(256),
+            groups = "(".repeat(120),
+            suffix = ".Next())".repeat(120),
+            calls = "(1)".repeat(72),
+            keep = "Keep(".repeat(15),
+            close = ")".repeat(15)
+        );
+        let mut out = vec![];
+        check(&File::parse(&src).unwrap(), &mut out);
+        assert_eq!(
+            out.iter().map(|item| item.line).collect::<Vec<_>>(),
+            [8, 10, 11, 13]
+        );
+    }
+
+    #[test]
+    fn large_grouping_depth_does_not_recurse_on_the_native_stack() {
+        let src = format!(
+            "package p; func F(cb func()error){{{}cb{}()}}",
+            "(".repeat(3000),
+            ")".repeat(3000)
+        );
+        let mut out = vec![];
+        check(&File::parse(&src).unwrap(), &mut out);
+        assert_eq!(out.len(), 1);
     }
 
     #[test]
