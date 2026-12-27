@@ -1,0 +1,23 @@
+version: "2"
+linters:
+  default: none
+  enable: [gosec]
+  settings:
+    gosec:
+      includes: [G101]
+      config:
+        G101:
+          pattern: '^Label'
+          truncate: '9'
+          entropy_threshold: '64'
+          per_char_threshold: '3.5'
+          min_entropy_length: '8'
+issues:
+  max-same-issues: 0
+  max-issues-per-linter: 0
+  uniq-by-line: false
+output:
+  formats:
+    json:
+      path: stdout
+  show-stats: false

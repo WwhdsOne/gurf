@@ -1,7 +1,7 @@
 //! Local value-use checks. Track writes and reads within a function. Where
 //! an address escapes or a closure observes a value, skip unused-value advice.
 use super::{ident, seq};
-use crate::errcheck::syntax::specs;
+use crate::errcheck::syntax::{default_literal, specs};
 use crate::ineffassign::{Ssa, parameters, ssa};
 use crate::{File, Finding};
 use std::cell::OnceCell;
@@ -256,6 +256,7 @@ fn analyze<'a>(
     let params = parameters(f, args);
     let mut locals: HashSet<_> = params.iter().map(|&p| f.text(p)).collect();
     let mut escaped = HashSet::new();
+    let mut addressed = HashSet::new();
     let mut uses: HashMap<&str, Vec<usize>> = HashMap::new();
     let mut writes = vec![];
     let mut loops = vec![];
@@ -333,7 +334,7 @@ fn analyze<'a>(
         if ident(t) && f.text(i - 1) != "." {
             uses.entry(t).or_default().push(i);
             if f.text(i - 1) == "&" {
-                escaped.insert(t);
+                addressed.insert(t);
             }
         }
         if matches!(t, ":=" | "=") && ident(f.text(i - 1)) {
@@ -427,7 +428,8 @@ fn analyze<'a>(
     // Assigning one local to another doesn't create a new IR value. When
     // testing a dead copy, count other consumers of the same SSA definition,
     // not reads of an earlier (or later) value that shares its spelling.
-    let mut consumed = HashMap::new();
+    let consumed = OnceCell::new();
+    let mut discarded_loads = HashSet::new();
     for w in &writes {
         let name = f.text(w.var);
         let rhs = w.op + 1;
@@ -439,7 +441,8 @@ fn analyze<'a>(
         }
         let reads = &uses[name];
         if f.text(rhs) == "append" && f.text(rhs + 2) == name {
-            if !results.contains(name)
+            if !addressed.contains(name)
+                && !results.contains(name)
                 && reads.iter().all(|&j| {
                     sites.contains_key(&j)
                         || j >= 4 && seq(f, j - 4, &[name, "=", "append", "("])
@@ -456,7 +459,9 @@ fn analyze<'a>(
             continue;
         }
         let multi = w.op > w.at + 1;
+        let load = rhs + 2 == w.end && f.text(rhs) == "*" && ident(f.text(rhs + 1));
         if !multi
+            && !load
             && !(rhs..w.end).any(|j| f.text(j) == "(")
             && !(rhs + 1 == w.end && ident(f.text(rhs)))
         {
@@ -483,32 +488,43 @@ fn analyze<'a>(
                 // A typed nil such as []byte(nil) is an IR constant.
                 continue;
             }
-            if rhs + 1 == w.end && ident(f.text(rhs)) {
+            if load || rhs + 1 == w.end && ident(f.text(rhs)) {
                 let defs = values().definitions(rhs);
-                if defs.is_none() && constant(rhs) {
+                if defs.is_none() && !load && constant(rhs) {
                     continue;
                 }
                 if let Some([def]) = defs {
-                    let source = f.text(rhs);
-                    let live = consumed.entry(source).or_insert_with(|| {
+                    // A resolved load of a literal is a constant in Staticcheck's IR.
+                    if load
+                        && let Some(origin) = sites.get(def)
+                        && (default_literal(f, origin.op + 1, origin.end).is_some()
+                            || origin.op + 2 == origin.end && constant(origin.op + 1))
+                    {
+                        continue;
+                    }
+                    let live = consumed.get_or_init(|| {
                         let mut live = HashSet::new();
-                        for &read in &uses[source] {
+                        for read in open + 1..end {
+                            let Some(origins) = values().definitions(read) else {
+                                continue;
+                            };
                             if read >= 2
                                 && let Some(copy) = sites.get(&(read - 2))
                                 && copy.at == copy.var
-                                && copy.end == read + 1
+                                && copy.end == read + 1 + usize::from(f.text(read) == "*")
                                 && values().used(copy.var) == Some(false)
                             {
                                 continue;
                             }
-                            if let Some(origins) = values().definitions(read) {
-                                live.extend(origins.iter().copied());
-                            }
+                            live.extend(origins.iter().copied());
                         }
                         live
                     });
                     if live.contains(def) {
                         continue;
+                    }
+                    if load {
+                        discarded_loads.insert(*def);
                     }
                 }
                 discarded.insert(rhs);
@@ -522,10 +538,11 @@ fn analyze<'a>(
     }
     for w in &writes {
         let name = f.text(w.var);
-        if w.op > w.at + 1
-            && f.text(w.op) == ":="
-            && uses[name].len() == 2
-            && discarded.contains(&uses[name][1])
+        if discarded_loads.contains(&w.var)
+            || w.op > w.at + 1
+                && f.text(w.op) == ":="
+                && uses[name].len() == 2
+                && discarded.contains(&uses[name][1])
         {
             out.push(f.finding(
                 w.at,
@@ -714,6 +731,36 @@ func work() {
             .collect::<Vec<_>>();
         lines.sort();
         assert_eq!(lines, [3, 6, 8, 10]);
+    }
+
+    #[test]
+    fn a_local_copy_of_an_escaped_value_can_still_be_overwritten() {
+        let src = r#"package p
+func f(use func(*int)) int {
+ x := amount()
+ p := &x
+ a := *p
+ a = amount()
+ use(p)
+ b := *p
+ b = amount()
+ return a + b
+}"#;
+        let mut out = vec![];
+        check(&File::parse(src).unwrap(), &mut out);
+        assert_eq!(out.iter().map(|d| d.line).collect::<Vec<_>>(), [5, 8]);
+    }
+
+    #[test]
+    fn loading_a_known_constant_or_an_already_consumed_value_is_not_a_dead_store() {
+        for (init, use_value) in [("4", ""), ("amount()", "println(x)")] {
+            let src = format!(
+                "package p\nfunc f() int {{x:={init};p:=&x;a:=*p;a=amount();{use_value};return a}}"
+            );
+            let mut out = vec![];
+            check(&File::parse(&src).unwrap(), &mut out);
+            assert!(out.is_empty(), "{out:?}");
+        }
     }
 
     #[test]

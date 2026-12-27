@@ -9,7 +9,7 @@ mod flow;
 mod http_policy;
 mod inputs;
 mod literals;
-mod logging;
+mod messages;
 mod policy;
 mod values;
 mod walk;
@@ -20,18 +20,16 @@ pub const RULES: &[&str] = &[
     "G114", "G115", "G116", "G117", "G118", "G119", "G120", "G121", "G122", "G123", "G124", "G201",
     "G202", "G203", "G204", "G301", "G302", "G303", "G304", "G305", "G306", "G307", "G401", "G402",
     "G403", "G404", "G405", "G406", "G501", "G502", "G503", "G504", "G505", "G506", "G507", "G601",
-    "G602", "G706",
+    "G602", "G701", "G702", "G703", "G704", "G705", "G706", "G707", "G708", "G709", "G710",
 ];
 const MASKS: &[&str] = &["G301", "G302", "G306", "G307"];
-const PENDING: &[&str] = &[
-    "G407", "G408", "G701", "G702", "G703", "G704", "G705", "G707", "G708", "G709", "G710",
-];
+const PENDING: &[&str] = &["G407", "G408"];
 
 pub fn severity(code: &str, message: &str) -> &'static str {
     match code {
         "G103" | "G104" | "G602" | "G706" => "low",
         "G101" | "G108" | "G109" | "G113" | "G115" | "G116" | "G119" | "G121" | "G122" | "G123"
-        | "G404" => "high",
+        | "G404" | "G701" | "G702" | "G703" | "G704" | "G707" | "G708" | "G709" => "high",
         "G402" if !matches!(message, config::PREFER | config::MAY_PREFER) => "high",
         "G118" if message != flow::CANCEL => "high",
         _ => "medium",
@@ -278,9 +276,7 @@ pub fn check(f: &File<'_>, out: &mut Vec<Finding>, settings: &Value) {
         if enabled(settings, "G101") {
             literals::check(f, out, settings);
         }
-        if enabled(settings, "G706") {
-            logging::check(f, out, settings);
-        }
+        messages::check(f, out, settings);
         policy::check(f, out, settings);
         calls::check(f, out, settings);
         config::check(f, out, settings);
@@ -411,6 +407,36 @@ mod tests {
         let mut out = Vec::new();
         check(&file, &mut out, &settings);
         out.into_iter().map(|f| (f.line, f.code)).collect()
+    }
+
+    #[test]
+    fn message_policies_respect_receiver_types_limits_and_overwrites() {
+        let src = r#"package p
+import ("bufio"; x "encoding/xml"; "io"; "text/template")
+func show(r *bufio.Reader, s *bufio.Scanner, view *template.Template, other *Example) {
+ x.NewDecoder(r)
+ x.NewDecoder(io.LimitReader(r, 8))
+ label := s.Text()
+ other.Parse(label)
+ view.Parse(label)
+ label = "title"
+ view.Parse(label)
+}"#;
+        let settings = json!({"includes":["G708", "G709"]});
+        assert_eq!(codes(src, settings), [(4, "G709"), (8, "G708")]);
+    }
+
+    #[test]
+    fn destination_checks_do_not_inspect_unrelated_arguments() {
+        let src = r#"package p
+import ("bufio"; h "net/http"; "context")
+func sample(s *bufio.Scanner, ctx context.Context) {
+ label := s.Text()
+ h.NewRequest(label, "", nil)
+ h.NewRequestWithContext(ctx, "GET", label, nil)
+ h.NewRequest("GET", label, nil) // #nosec G704
+}"#;
+        assert_eq!(codes(src, json!({"includes":["G704"]})), [(6, "G704")]);
     }
 
     #[test]

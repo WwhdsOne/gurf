@@ -71,17 +71,26 @@ fixtures/extremeexpr 2/2 matched including severity and text
 fixtures/literalpolicy 6/6 matched including severity and text
 fixtures/literalpolicy (custom.yml) 8/8 matched including severity and text
 fixtures/logpolicy 16/16 matched including severity and text
+fixtures/ssaalias 8/8 matched including severity and text
+fixtures/ssacalls 4/4 matched including severity and text
+fixtures/argumentpolicy 10/10 matched including severity and text
+fixtures/formatpolicy 14/14 matched including severity and text
+fixtures/formatpolicy (high.yml) 10/10 matched including severity and text
+fixtures/literalentropy 14/14 matched including severity and text
+fixtures/literalentropy (short.yml) 15/15 matched including severity and text
+fixtures/literalwords (.golangci.yml) gosec G101: reference 0, native 1, missing 0, added 1
+fixtures/literalwords (short.yml) gosec G101: reference 0, native 1, missing 0, added 1
 
 ../testdata/types.yml
 module/check          golangci   gurf  exact missing  added    go-ms  gurf-ms
-gin                        109    109    109       0      0      403       72
-gorm                       373    373    373       0      0      254       29
-fiber                     2577   2577   2577       0      0      754      469
-go-zero                    383    383    383       0      0     1016      148
-go-zero/tools/goctl        245    245    245       0      0      799       94
-gin-vue-admin/server       142    142    142       0      0     1212      105
-go-admin                    78     78     78       0      0      818       53
-go-zero-looklook            63     63     63       0      0      777       41
+gin                        109    109    109       0      0      311       69
+gorm                       373    373    373       0      0      234       29
+fiber                     2577   2577   2577       0      0      641      416
+go-zero                    383    383    383       0      0      733      136
+go-zero/tools/goctl        245    245    245       0      0      624       87
+gin-vue-admin/server       142    142    142       0      0      664       96
+go-admin                    78     78     78       0      0      607       52
+go-zero-looklook            63     63     63       0      0      528       39
 bodyclose                 2362   2362   2362       0      0
 errcheck                  1086   1086   1086       0      0
 errorlint                   89     89     89       0      0
@@ -90,18 +99,18 @@ prealloc                   150    150    150       0      0
 unconvert                    4      4      4       0      0
 unparam                     58     58     58       0      0
 unused                      36     36     36       0      0
-total                     3970   3970   3970       0      0     6036     1014
+total                     3970   3970   3970       0      0     4345      927
 
 fixtures/eight.yml
 module/check          golangci   gurf  exact missing  added    go-ms  gurf-ms
-gin                         75     75     75       0      0      341       56
-gorm                       285    285    285       0      0      263       30
-fiber                      645    645    645       0      0      673      307
-go-zero                    243    243    243       0      0      804      121
-go-zero/tools/goctl        219    219    219       0      0      919      100
-gin-vue-admin/server       190    190    190       0      0      932       81
-go-admin                    45     45     45       0      0      834       44
-go-zero-looklook            64     64     64       0      0      773       41
+gin                         75     75     75       0      0      302       53
+gorm                       285    285    285       0      0      225       27
+fiber                      645    645    645       0      0      627      281
+go-zero                    243    243    243       0      0      668       94
+go-zero/tools/goctl        219    219    219       0      0      630       80
+gin-vue-admin/server       190    190    190       0      0      773       69
+go-admin                    45     45     45       0      0      611       35
+go-zero-looklook            64     64     64       0      0      568       35
 dupl                       121    121    121       0      0
 errorlint                   89     89     89       0      0
 exhaustive                 185    185    185       0      0
@@ -110,18 +119,18 @@ gocognit                   219    219    219       0      0
 interfacebloat              32     32     32       0      0
 nestif                     224    224    224       0      0
 nolintlint                   3      3      3       0      0
-total                     1766   1766   1766       0      0     5543      784
+total                     1766   1766   1766       0      0     4408      677
 
 ../testdata/combined.yml
 module/check          golangci   gurf  exact missing  added    go-ms  gurf-ms
-gin                        627    627    627       0      0      702      204
-gorm                      1619   1619   1619       0      0      544      101
-fiber                     7472   7472   7472       0      0     1194     1062
-go-zero                   4004   4004   4004       0      0     1297      384
-go-zero/tools/goctl       2693   2693   2693       0      0     1188      239
-gin-vue-admin/server      3333   3333   3333       0      0     1274      299
-go-admin                  1828   1828   1828       0      0     1150      175
-go-zero-looklook          1338   1338   1338       0      0     1030      100
+gin                        627    627    627       0      0      542      148
+gorm                      1619   1619   1619       0      0      435       79
+fiber                     7472   7472   7472       0      0      883      838
+go-zero                   4004   4004   4004       0      0      881      316
+go-zero/tools/goctl       2693   2693   2693       0      0      855      195
+gin-vue-admin/server      3333   3333   3333       0      0      884      232
+go-admin                  1828   1828   1828       0      0      830      132
+go-zero-looklook          1338   1338   1338       0      0      717       73
 bodyclose                 2362   2362   2362       0      0
 cyclop                     713    713    713       0      0
 dogsled                     17     17     17       0      0
@@ -153,6 +162,6 @@ unconvert                    4      4      4       0      0
 unparam                     58     58     58       0      0
 unused                      36     36     36       0      0
 whitespace                 310    310    310       0      0
-total                    22914  22914  22914       0      0     8382     2567
+total                    22914  22914  22914       0      0     6031     2016
 gosec config verify 124/124 matched (61 IDs and one invalid ID, includes and excludes)
 Upstream fixtures: 312/312 matched, 308 accepted, 4 rejected

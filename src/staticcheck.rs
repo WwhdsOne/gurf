@@ -16,7 +16,7 @@ pub const CHECKS: &[&str] = &[
     "S1003", "S1034", "SA1012", "SA1016", "SA1017", "SA4000", "SA4021", "ST1001", "ST1019",
     "ST1012", "ST1005", "ST1008", "SA1019", "QF1008", "S1023", "S1008", "S1021", "S1011", "S1002",
     "S1040", "SA1006", "SA9003", "SA4006", "SA4010", "SA4004", "SA4009", "SA4011", "QF1010",
-    "QF1011",
+    "QF1011", "SA4017",
 ];
 
 pub fn check_package(
@@ -25,6 +25,7 @@ pub fn check_package(
     _settings: &serde_json::Value,
 ) {
     symbols::check(files, out);
+    crate::ineffassign::interproc::check(files, out);
     usage::check_package(files, out);
     for ((path, file), findings) in files.iter().zip(out) {
         if path.extension().is_some_and(|ext| ext == "go") {

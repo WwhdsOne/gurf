@@ -38,6 +38,8 @@ impl Trace {
 impl Ssa {
     /// Definitions reaching a read, sorted by source token. For a compound
     /// assignment this is the value before the write. A pure LHS has no read.
+    /// Query the star in `*p` or field name in `p.F` for memory versions;
+    /// the identifier `p` itself still refers to the pointer binding.
     pub(crate) fn definitions(&self, use_token: usize) -> Option<&[usize]> {
         Some(match self.reads.get(&use_token)? {
             Value::Definition(at) => std::slice::from_ref(at),

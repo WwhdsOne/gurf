@@ -1,0 +1,30 @@
+package literalentropy
+
+// Synthetic labels for a classroom chart.
+const (
+	LabelShort       = "xyZ.9"
+	LabelAlphabet    = "abcdefghijklmnop"
+	LabelDescending  = "ZYXWVUTSRQPONMLK"
+	LabelNumbers     = "0123456789012345"
+	LabelRepetition  = "aaaaaaaaaaaaaaaa"
+	LabelTagLoop     = "tag-tag-tag-tag-"
+	LabelSimpleDate  = "2020-12-31"
+	LabelCompactDate = "20190817"
+	LabelTwoLetters  = "AaAaAaAaAaAaAaAa"
+	LabelAccent      = "éééééééé"
+	LabelArt         = "角尺铅笔画纸颜料"
+	LabelRow         = "Row_4:Col_2"
+	LabelGrid        = "N1-S2-E3-W4"
+	LabelMath        = "Δx+Δy=42"
+	LabelPanel       = "P2.O5.M3"
+	LabelDirection   = "x-axis:y-axis"
+	LabelTail        = "................drawing"
+	LabelWidth       = "A0/B1:C2漢字"
+	LabelModel       = "Tune_8.Figure-3!"
+	LabelPlot        = "圖2—位置C₇"
+	LabelShape       = "Arc+Dot=Pair"
+	LabelScale       = "x1/y2/z3"
+	LabelSound       = "do.re.mi.fa.so.la"
+	LabelCalendar    = "06/23/2031"
+	LabelEscaped     = "U8/Grid:\u2600"
+)

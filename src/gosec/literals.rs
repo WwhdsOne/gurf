@@ -1,4 +1,5 @@
 //! G101 name-based checks only. Never put the literal or the matching name in a finding.
+mod entropy;
 use super::{rule, suppressed};
 use crate::errcheck::syntax::{end_of, ident, spans, specs};
 use crate::{File, Finding};
@@ -31,9 +32,9 @@ fn string_body(token: &str) -> Option<&str> {
 }
 
 // Go's length and truncation settings refer to bytes after unquoting.
-// Feed each escape directly into the histogram, without building a decoded string.
-fn histogram(body: &str, raw: bool, min: usize, truncate: usize) -> Option<([usize; 256], usize)> {
-    let mut counts = [0; 256];
+// Feed each escape directly into the score, without building a decoded string.
+fn measure(body: &str, raw: bool, min: usize, truncate: usize) -> Option<(f64, usize)> {
+    let mut score = entropy::Score::default();
     let mut n = 0;
     let mut bytes = body.bytes();
     while n < truncate.max(min) {
@@ -42,7 +43,7 @@ fn histogram(body: &str, raw: bool, min: usize, truncate: usize) -> Option<([usi
         };
         let mut add = |byte: u8| {
             if n < truncate {
-                counts[byte as usize] += 1;
+                score.push(byte);
             }
             n += 1;
         };
@@ -83,7 +84,8 @@ fn histogram(body: &str, raw: bool, min: usize, truncate: usize) -> Option<([usi
             }
         }
     }
-    (n >= min).then_some((counts, n.min(truncate)))
+    let used = n.min(truncate);
+    (n >= min).then(|| (score.bits(used), used))
 }
 
 impl Policy<'_> {
@@ -97,18 +99,10 @@ impl Policy<'_> {
         if body.len() < self.minimum {
             return false;
         }
-        // A bounded byte histogram approximates the upstream entropy gate.
-        // Only aggregate counts are retained. No dictionaries or provider patterns.
-        let Some((counts, n)) =
-            histogram(body, token.starts_with('`'), self.minimum, self.truncate)
+        let Some((entropy, n)) = measure(body, token.starts_with('`'), self.minimum, self.truncate)
         else {
             return false;
         };
-        let entropy: f64 = counts
-            .into_iter()
-            .filter(|&k| k > 0)
-            .map(|k| k as f64 * (n as f64 / k as f64).log2())
-            .sum();
         entropy >= self.threshold
             || (entropy >= self.threshold / 2. && entropy >= self.per_char * n as f64)
     }
@@ -355,11 +349,51 @@ var label = "xy"
             ),
             [(4, 5)]
         );
-        let cfg = json!({"min_entropy_length":"1","pattern":"label", "entropy_threshold":"4", "per_char_threshold":"1"});
+        let cfg = json!({"min_entropy_length":"1","pattern":"label", "entropy_threshold":"12", "per_char_threshold":"1"});
         assert_eq!(positions(src, cfg.clone()), [(5, 5)]);
         let mut truncated = cfg;
         truncated["truncate"] = json!("1");
         assert!(positions(src, truncated).is_empty());
+    }
+
+    #[test]
+    fn classes_sequences_repetitions_and_dates() {
+        let src = r#"package chart
+const (
+    LabelRow = "A_7.B_5."
+    LabelRun = "ABCDEFGHIJKLMNOP"
+    LabelDigits = "9876543210"
+    LabelDay = "12/03/2017"
+    LabelLetter = "aAaAaAaAaAaAaAaA"
+)"#;
+        assert_eq!(positions(src, json!({"pattern":"^Label"})), [(3, 5)]);
+    }
+
+    #[test]
+    fn utf8_is_truncated_by_byte_before_classification() {
+        let accented = "é".repeat(8);
+        let octets = r"\xc3\xa9".repeat(8);
+        for n in 0..=16 {
+            assert_eq!(
+                measure(&accented, true, 8, n),
+                measure(&octets, false, 8, n)
+            );
+        }
+        assert!(measure(&accented, true, 8, 9).unwrap().0 > 32.);
+        assert!(measure(&accented, true, 8, 16).unwrap().0 < 48.);
+        assert_eq!(measure("é", true, 3, 2), None);
+    }
+
+    #[test]
+    fn sampling_uses_constant_space_even_with_an_unbounded_truncate_option() {
+        let text = "z".repeat(1 << 20);
+        let (bits, len) = measure(&text, true, 8, usize::MAX).unwrap();
+        assert_eq!(len, text.len());
+        assert!(bits < 26.);
+        assert_eq!(
+            measure(&text, true, 8, 16),
+            measure(&text[..16], true, 8, 16)
+        );
     }
 
     #[test]

@@ -1,7 +1,9 @@
 use crate::{File, Finding};
 use std::collections::{HashMap, HashSet};
 
+mod aliases;
 mod flow;
+pub(crate) mod interproc;
 mod ssa;
 mod syntax;
 use flow::Flow;
@@ -34,11 +36,12 @@ pub fn configured(file: &File<'_>, out: &mut Vec<Finding>, settings: &serde_json
 }
 
 /// Function-local binding versions, indexed by the file's token positions.
-/// Addresses and captured variables need alias analysis and remain unknown.
+/// Includes proven local storage locations. Escapes remain unknown.
 pub(crate) fn ssa(file: &File<'_>) -> Ssa {
     let mut result = Ssa::default();
-    analyze(file, false, true, |a| {
+    analyze(file, false, true, |mut a| {
         if let Some(trace) = a.trace {
+            a.aliases.finish(&mut a.escaped);
             result.extend(trace, &a.flow, &a.escaped);
         }
     });
@@ -95,6 +98,7 @@ struct Analyzer<'a> {
     escaped: HashSet<usize>,
     flow: Flow,
     trace: Option<ssa::Trace>,
+    aliases: aliases::Aliases<'a>,
     targets: Vec<Target<'a>>,
     labels: HashMap<&'a str, usize>,
 }
@@ -121,6 +125,7 @@ impl<'a> Analyzer<'a> {
             escaped: HashSet::new(),
             flow: Flow::new(),
             trace: None,
+            aliases: aliases::Aliases::default(),
             targets: vec![],
             labels: HashMap::new(),
         }
@@ -194,6 +199,9 @@ impl<'a> Analyzer<'a> {
                 self.escaped.insert(id);
             } else {
                 self.read(id, i);
+                if self.trace.is_some() {
+                    self.read_memory(id, i);
+                }
             }
         }
     }
@@ -218,16 +226,28 @@ impl<'a> Analyzer<'a> {
         if self.deferred && matches!(f.text(op), "/=" | "%=") {
             self.read_results();
         }
-        self.expr(op + 1, end);
+        let address =
+            self.trace.is_some() && (short || var) && self.bind_address(start, op, end, var);
+        if !address {
+            self.expr(op + 1, end);
+        }
         // Go evaluates all index and pointer operands before committing any
         // assignment, e.g. i, xs[i] = next, v uses the old i for the index.
+        let mut stores = Vec::new();
         if self.trace.is_some() && !var && !short {
             let mut i = start;
             while i < op {
                 let next = find(f, i, op, &[","]);
                 let (lhs, until) = unparen(f, i, next);
                 if lhs + 1 != until {
-                    self.expr(i, next);
+                    if let Some((cell, at)) = self.memory_lhs(lhs, until) {
+                        if compound {
+                            self.read(cell, at);
+                        }
+                        stores.push((lhs, cell, at));
+                    } else {
+                        self.expr(i, next);
+                    }
                 }
                 i = next + 1;
             }
@@ -241,6 +261,7 @@ impl<'a> Analyzer<'a> {
         }
         let mut i = start;
         let mut rhs = op + 1;
+        let mut stores = stores.into_iter().peekable();
         while i < stop {
             let next = find(f, i, stop, &[","]);
             let arg_end = find(f, rhs, end, &[","]);
@@ -249,6 +270,10 @@ impl<'a> Analyzer<'a> {
             if lhs + 1 != until || !ident(name) {
                 if self.trace.is_none() {
                     self.expr(i, next);
+                } else if let Some((_, cell, at)) = stores.next_if(|&(token, _, _)| token == lhs)
+                    && let Some(trace) = &mut self.trace
+                {
+                    trace.write(self.flow.current, cell, at);
                 }
             } else if name != "_" {
                 let id = if short || var {
@@ -266,6 +291,9 @@ impl<'a> Analyzer<'a> {
                         self.read(id, lhs);
                     }
                     if let Some(trace) = &mut self.trace {
+                        if id != lhs {
+                            self.aliases.reassigned(id, &mut self.escaped);
+                        }
                         trace.write(self.flow.current, id, lhs);
                     } else if op == end || (short && zero_initializer(f, rhs, arg_end)) {
                         self.flow.read(id);
