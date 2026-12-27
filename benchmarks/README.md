@@ -2,7 +2,7 @@
 
 The [Rust driver](src/bin/config-parity.rs) launches Gurf and golangci-lint v2.14.0 in separate processes. Gurf gets an empty `PATH`. It can read the local Go module cache. The benchmark driver and Go fixtures are outside the Gurf crate's dependency graph.
 
-The [recorded comparison](results.txt) includes 38 fixture runs over 35 small modules, with 217 expected diagnostics. The driver also checks acceptance or rejection of 11 configurations. The comparison suites use the eight module roots from the [main README](../README.md).
+The [recorded comparison](results.txt) includes 43 fixture runs over 39 small modules, with 283 expected diagnostics. The driver also checks acceptance or rejection of 11 configurations. The comparison suites use the eight module roots from the [main README](../README.md).
 
 - `--types` uses [types.yml](../testdata/types.yml). The eight checks matched on 3,970 issues. This is a subset of the combined run, so the two totals overlap.
 - `--eight` uses [eight.yml](fixtures/eight.yml). The tools matched on all 1,766 diagnostics.
@@ -12,9 +12,15 @@ The [recorded comparison](results.txt) includes 38 fixture runs over 35 small mo
 
 [Generic enum constraints](fixtures/genericenum/) cover 11 findings involving type sets, aliases and map keys. [Cross-package generic calls](fixtures/crossgeneric/) cover 15 findings involving embedded methods, generic return values and conversions.
 
+[Generic callbacks](fixtures/genericfunc/) add 21 findings from return-type inference through named callbacks, method values, anonymous functions and explicit instantiation. The fixture includes ordinary indexing and handled results to catch false positives. [Enum expressions](fixtures/enumexpr/) add 7 findings from computed constants, including forward references across files and single-byte escapes that differ from UTF-8.
+
+The [transitive dependency fixture](fixtures/transitive/) uses a Go 1.16 module with two paths to a shared dependency. The selected version is v1.10.0. The older v1.9.0 declares different return types. Both tools report the same 3 unchecked errors without downloading dependencies.
+
 The [module selection fixture](fixtures/modresolve/) matches 3 findings with `GOWORK=off` and 4 with an explicit `dev.work`. The [build-tag fixture](fixtures/buildtags/) has 2 findings in each mode. Changing the tag changes both the reported call and the missing enum case. These runs check the details of each issue even when the count stays the same.
 
 The [API policy fixture](fixtures/apipolicy/) uses local stubs for three external imports. Both tools produce 25 diagnostics with the fixture's primary configuration and 3 with [the severity and confidence filters](fixtures/apipolicy/filter.yml). The [Go 1.21 fixture](fixtures/legacyloop/) verifies G601. The [permissions fixture](fixtures/gosec/) verifies the file mode checks together with G104. These checks only read source. G116 uses an escaped directional control in a Rust unit test to keep invisible controls out of the repository.
+
+The [local policy fixture](fixtures/flowpolicy/) compares 24 findings for G109, G118 and G124. With [high severity and at least medium confidence](fixtures/flowpolicy/filter.yml), both tools report 11. The fixture covers reassignment, shadowing, cancellation, goroutine arguments and assignment to struct fields. These findings are separate from the eight-module totals.
 
 ## Prepare the inputs
 

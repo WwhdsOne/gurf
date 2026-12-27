@@ -1,7 +1,7 @@
 //! Package names, result slots, field types and promoted methods.
 //! Only inspect source already present on disk. Bodies of imported functions
 //! are skipped and never interpreted.
-use super::syntax::{Expr, Source, Step, end_of, ident, spans, specs};
+use super::syntax::{Expr, Source, Step, callback, end_of, ident, spans, specs};
 use super::{File, HashMap, Path};
 mod generics;
 use generics::{Bindings, Parameters, list, parts};
@@ -17,13 +17,23 @@ pub(crate) struct Signature {
     pub results: Vec<String>,
 }
 
+struct Function {
+    inputs: Vec<String>,
+    signature: Signature,
+}
+
+fn inputs(s: &Source<'_>, open: usize) -> Vec<String> {
+    s.fields(open).into_iter().map(|(_, ty)| ty).collect()
+}
+
 #[derive(Default)]
 pub(crate) struct Package {
     name: String,
-    funcs: HashMap<String, Signature>,
+    funcs: HashMap<String, Function>,
     values: HashMap<String, Expr>,
     embedded: HashMap<String, Vec<String>>,
     aliases: HashMap<String, String>,
+    shapes: HashMap<String, String>,
     errors: HashSet<String>,
     parameters: HashMap<String, Parameters>,
 }
@@ -51,9 +61,12 @@ static STD: LazyLock<Package> = LazyLock::new(|| {
                 let key = name.replace(['(', ')', '*'], "");
                 api.funcs.insert(
                     key,
-                    Signature {
-                        full: name.into(),
-                        results: types.split(',').map(String::from).collect(),
+                    Function {
+                        inputs: vec![],
+                        signature: Signature {
+                            full: name.into(),
+                            results: types.split(',').map(String::from).collect(),
+                        },
                     },
                 );
             }
@@ -63,37 +76,41 @@ static STD: LazyLock<Package> = LazyLock::new(|| {
 });
 
 impl Package {
-    fn method(&mut self, ty: &str, name: &str, no_params: bool, results: Vec<String>) {
+    fn method(&mut self, ty: &str, name: &str, inputs: Vec<String>, results: Vec<String>) {
         let (receiver, args) = parts(ty);
         let key = format!("{}.{name}", receiver.trim_start_matches('*'));
         if !args.is_empty() {
             let names = list(args).map(str::to_owned).collect();
-            self.parameters.insert(
-                key.clone(),
-                Parameters {
-                    names,
-                    inputs: vec![],
-                },
-            );
+            self.parameters.insert(key.clone(), Parameters { names });
         }
         let full = format!("({receiver}).{name}");
-        if name == "Error" && no_params && results == ["string"] {
+        if name == "Error" && inputs.is_empty() && results == ["string"] {
             self.errors.insert(receiver.to_owned());
         }
-        self.funcs.insert(key, Signature { full, results });
+        self.funcs.insert(
+            key,
+            Function {
+                inputs,
+                signature: Signature { full, results },
+            },
+        );
     }
 
     fn record(&mut self, s: &Source<'_>, i: usize) {
         let f = s.f;
         let ty = format!("{}.{}", s.pkg, f.text(i));
         let mut body = i + 1;
-        if f.text(body) == "[" {
+        if f.text(body) == "[" && ident(f.text(body + 1)) && f.text(body + 2) != "]" {
             self.parameters
                 .insert(ty.clone(), Parameters::declared(s, body));
             body = f.pair(body).unwrap() + 1;
         }
         if f.text(body) == "=" {
             self.aliases.insert(ty, s.ty(body + 1).0);
+            return;
+        }
+        if matches!(f.text(body), "func" | "[" | "map") {
+            self.shapes.insert(ty, s.ty(body).0);
             return;
         }
         if !matches!(f.text(body), "interface" | "struct") || f.text(body + 1) != "{" {
@@ -105,7 +122,7 @@ impl Package {
             }
             if f.text(body) == "interface" && f.text(start + 1) == "(" {
                 let (results, _) = s.results(f.pair(start + 1).unwrap() + 1);
-                self.method(&ty, f.text(start), f.text(start + 2) == ")", results);
+                self.method(&ty, f.text(start), inputs(s, start + 1), results);
                 continue;
             }
             let embed = f.text(start) == "*"
@@ -148,21 +165,22 @@ impl Package {
                         let name = f.text(fun.name);
                         if let Some(receiver) = fun.receiver {
                             if let Some((_, ty)) = s.fields(receiver).first() {
-                                self.method(ty, name, f.text(fun.params + 1) == ")", fun.results);
+                                self.method(ty, name, inputs(s, fun.params), fun.results);
                             }
                         } else {
                             let full = format!("{}.{name}", s.pkg);
                             if f.text(fun.name + 1) == "[" {
-                                let mut params = Parameters::declared(s, fun.name + 1);
-                                params.inputs =
-                                    s.fields(fun.params).into_iter().map(|(_, ty)| ty).collect();
-                                self.parameters.insert(full.clone(), params);
+                                self.parameters
+                                    .insert(full.clone(), Parameters::declared(s, fun.name + 1));
                             }
                             self.funcs.insert(
                                 full.clone(),
-                                Signature {
-                                    full,
-                                    results: fun.results,
+                                Function {
+                                    inputs: inputs(s, fun.params),
+                                    signature: Signature {
+                                        full,
+                                        results: fun.results,
+                                    },
                                 },
                             );
                         }
@@ -367,7 +385,13 @@ impl<'a> Project<'a> {
             == 1
     }
 
-    fn unalias(&mut self, mut ty: String) -> String {
+    fn unalias(&mut self, ty: String) -> String {
+        self.expand(ty, false)
+    }
+
+    // Retain named types for identity and method resolution. Only expand
+    // a defined map, slice or function when using its underlying shape.
+    fn expand(&mut self, mut ty: String, underlying: bool) -> String {
         if ty.starts_with('@') || ty.starts_with("fn:") {
             return ty;
         }
@@ -378,7 +402,13 @@ impl<'a> Project<'a> {
                 return ty;
             };
             let api = self.api(pkg);
-            let Some(target) = api.aliases.get(name) else {
+            let Some(target) = api.aliases.get(name).or_else(|| {
+                if underlying && base == ty {
+                    api.shapes.get(name)
+                } else {
+                    None
+                }
+            }) else {
                 return ty;
             };
             let next = api
@@ -399,7 +429,7 @@ impl<'a> Project<'a> {
         &mut self,
         ty: &str,
         name: &str,
-        inputs: &[Expr],
+        inputs: Option<&[Expr]>,
         depth: usize,
         eval: &mut Evaluation,
     ) -> Option<Value> {
@@ -435,14 +465,22 @@ impl<'a> Project<'a> {
                 let mut bindings = params.map_or_else(Bindings::default, |p| {
                     p.bind(if package { explicit } else { args })
                 });
-                if let Some(mut sig) = api.funcs.get(&key).cloned() {
+                if let Some(function) = api.funcs.get(&key) {
                     if found.is_some() {
                         return None;
                     }
-                    if let Some(params) = params
-                        && !params.inputs.is_empty()
+                    let mut sig = function.signature.clone();
+                    let ty = if inputs.is_none() {
+                        bindings.apply(&callback(&function.inputs, &sig.results))
+                    } else {
+                        String::new()
+                    };
+                    if let Some(inputs) = inputs
+                        && package
+                        && params.is_some()
+                        && !inputs.is_empty()
                     {
-                        for (pattern, input) in params.inputs.clone().iter().zip(inputs) {
+                        for (pattern, input) in function.inputs.clone().iter().zip(inputs) {
                             if !bindings.needs(pattern) {
                                 continue;
                             }
@@ -457,7 +495,10 @@ impl<'a> Project<'a> {
                             if let Some(actual) = actual {
                                 bindings.infer(pattern, &actual, 0);
                                 if bindings.needs(pattern) {
-                                    bindings.infer(pattern, &self.unalias(actual), 0);
+                                    // A function literal or method value may match a
+                                    // named function parameter by its underlying type.
+                                    let shape = self.expand(pattern.clone(), true);
+                                    bindings.infer(&shape, &self.expand(actual, true), 0);
                                 }
                             }
                         }
@@ -473,7 +514,7 @@ impl<'a> Project<'a> {
                             .insert_str(at, &format!("[{}]", args.replace(',', ", ")));
                     }
                     found = Some(Value {
-                        ty: format!("fn:{}", sig.results.join(",")),
+                        ty,
                         signature: Some(sig),
                     });
                 } else if let Some(mut expr) = api.values.get(&key).cloned() {
@@ -481,7 +522,10 @@ impl<'a> Project<'a> {
                         return None;
                     }
                     expr.base = bindings.apply(&expr.base);
-                    let ty = self.evaluate(&expr, depth + 1, eval)?.ty;
+                    let mut ty = self.evaluate(&expr, depth + 1, eval)?.ty;
+                    if package && !explicit.is_empty() {
+                        ty = self.indexed(ty)?;
+                    }
                     found = Some(Value {
                         ty,
                         signature: None,
@@ -496,6 +540,18 @@ impl<'a> Project<'a> {
             frontier = next;
         }
         None
+    }
+
+    fn indexed(&mut self, ty: String) -> Option<String> {
+        let base = self.expand(ty, true);
+        if let Some(item) = base.strip_prefix("[]") {
+            return Some(item.to_owned());
+        }
+        let (kind, args) = parts(&base);
+        if kind != "map" {
+            return None;
+        }
+        Some(list(args).nth(1)?.to_owned())
     }
 
     fn evaluate(&mut self, expr: &Expr, depth: usize, eval: &mut Evaluation) -> Option<Value> {
@@ -514,8 +570,8 @@ impl<'a> Project<'a> {
                     continue;
                 }
                 Step::Address => ty.insert(0, '*'),
-                Step::Index => ty = self.unalias(ty).strip_prefix("[]")?.to_owned(),
-                Step::Field(name) => ty = self.member(&ty, name, &[], depth, eval)?.ty,
+                Step::Index => ty = self.indexed(ty)?,
+                Step::Field(name) => ty = self.member(&ty, name, None, depth, eval)?.ty,
                 Step::Call(name, n) => {
                     let v = if name.is_empty() {
                         Value {
@@ -523,15 +579,28 @@ impl<'a> Project<'a> {
                             signature: None,
                         }
                     } else {
-                        self.member(&ty, name, inputs, depth, eval)?
+                        self.member(&ty, name, Some(inputs), depth, eval)?
                     };
                     inputs = &[];
                     let sig = if let Some(sig) = v.signature {
                         sig
                     } else {
+                        let ty = self.expand(v.ty, true);
+                        let raw = ty.strip_prefix("fn:")?;
+                        let results = if let Some(args) =
+                            raw.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
+                        {
+                            parts(list(args).nth(1)?).1
+                        } else {
+                            raw
+                        };
                         Signature {
                             full: String::new(),
-                            results: list(v.ty.strip_prefix("fn:")?).map(String::from).collect(),
+                            results: if results.is_empty() {
+                                vec![]
+                            } else {
+                                list(results).map(String::from).collect()
+                            },
                         }
                     };
                     ty = sig.results.get(*n).cloned().unwrap_or_default();
@@ -641,6 +710,120 @@ var failure Fault"#;
     fn recursive_embeds_and_unknown_methods_terminate() {
         let d = "package p; type Link[T any] struct { *Link[T]; Data T }; var item Link[int]";
         assert!(inspect(d, "item.Missing()").signature.is_none());
+    }
+
+    #[test]
+    fn infers_function_parameters_and_tuple_results() {
+        let d = r#"package p
+func Lookup(n uint64) (string,error) {panic(0)}
+func Try[A,B any](v A, fn func(A)(B,error)) (B,error){panic(0)}
+func Input[A any](fn func(A)(string,error)) A {panic(0)}
+func Bind[T any](fn func() T) func() T {return fn}
+var id uint64"#;
+        assert_eq!(
+            inspect(d, "Try(id, Lookup)").signature.unwrap().results,
+            ["string", "error"]
+        );
+        assert_eq!(inspect(d, "Input(Lookup)").ty, "uint64");
+        assert_eq!(
+            inspect(d, "Bind(func() error { return nil })()").ty,
+            "error"
+        );
+        assert_eq!(inspect(d, "Bind(func() uint { return 1 })()").ty, "uint");
+    }
+
+    #[test]
+    fn nested_containers_keep_callback_slots_and_named_types() {
+        let d = r#"package p
+type Job[T any] func() (T,error)
+type ID uint64
+type Queue[T any] map[ID][]Job[T]
+type Ready = Queue[string]
+var q Ready
+func Key[K comparable,V any](m map[K][]V) K {panic(0)}
+func Head[K comparable,V any](m map[K][]V) V {panic(0)}
+var work map[string][]func()(int,error)"#;
+        assert_eq!(inspect(d, "Key(q)").ty, "p.ID");
+        assert_eq!(
+            inspect(d, "q[1][0]()").signature.unwrap().results,
+            ["string", "error"]
+        );
+        assert_eq!(
+            inspect(d, "Head(work)()").signature.unwrap().results,
+            ["int", "error"]
+        );
+        assert!(inspect(d, "q[1]()").signature.is_none());
+    }
+
+    #[test]
+    fn nested_callback_parsing_stops_at_a_fixed_depth() {
+        let d = format!("package p; var task {}int", "func() ".repeat(3000));
+        assert!(inspect(&d, "task").ty.len() < 1024);
+        let d = format!(
+            "package p; var task {}int{}",
+            "func(a,b,c,d ".repeat(14),
+            ")".repeat(14)
+        );
+        assert!(inspect(&d, "task").ty.len() <= 16_384);
+        assert!(callback(&["a".repeat(9000)], &["b".repeat(9000)]).is_empty());
+    }
+
+    #[test]
+    fn callback_fields_method_values_and_closures_keep_their_own_results() {
+        let code = r#"package p
+type Op[A,B any] func(A) B
+func (op Op[X,Y]) Call(x X) Y {return op(x)}
+type Stage[A,B any] struct {Run Op[A,B]; Test func(A)bool}
+func (s Stage[I,O]) Apply(v I) O {return s.Run(v)}
+func Run[A,B any](in A, f func(A)B) B {return f(in)}
+func Named[A,B any](in A, f Op[A,B]) B {return f(in)}
+func process(s Stage[int,error], valid Stage[int,bool], queue []Op[int,error]) {
+    Run(1,s.Run)
+    Run(1,s.Test)
+    Run(1,s.Apply)
+    Run(1,valid.Apply)
+    Named(1,s.Apply)
+    Named(1,func(n int) error {return s.Apply(n)})
+    Named(1,func(n int) bool {return s.Apply(n) == nil})
+    Run(1,func(n int) bool {return s.Run(n) == nil})
+    Run(1,queue[0].Call)
+    Run(1,func()func(int)error {return s.Apply}())
+    saved := s.Apply
+    saved(1)
+    Run(1,func(n int)func()error { return func() error {return s.Apply(n)} })
+}"#;
+        let mut findings = vec![];
+        super::super::check(&File::parse(code).unwrap(), &mut findings);
+        assert_eq!(
+            findings.iter().map(|f| f.line).collect::<Vec<_>>(),
+            [9, 11, 13, 14, 17, 18, 20]
+        );
+    }
+
+    #[test]
+    fn explicit_generic_function_values_do_not_consume_ordinary_indices() {
+        let code = r#"package p
+func Echo[T any](v T) T {return v}
+func Apply[A,B any](v A, fn func(A)B) B {return fn(v)}
+var table []func() error
+func process(e error, idx int, local []func()int) {
+    cb := Echo[error]
+    cb(e)
+    Apply(e, Echo[error])
+    count := Echo[int]
+    count(1)
+    Apply(1, Echo[int])
+    run := table[idx]
+    run()
+    table[0]()
+    local[idx]()
+}"#;
+        let mut findings = vec![];
+        super::super::check(&File::parse(code).unwrap(), &mut findings);
+        assert_eq!(
+            findings.iter().map(|f| f.line).collect::<Vec<_>>(),
+            [7, 8, 13, 14]
+        );
     }
 
     #[test]

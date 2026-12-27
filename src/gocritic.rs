@@ -218,7 +218,7 @@ pub(crate) fn arguments(f: &File<'_>, open: usize) -> Vec<(usize, usize)> {
     args
 }
 
-fn binding(f: &File<'_>, name: &str, before: usize) -> Option<usize> {
+pub(crate) fn binding(f: &File<'_>, name: &str, before: usize) -> Option<usize> {
     let mut j = before;
     while j > 0 {
         j -= 1;

@@ -28,7 +28,6 @@ pub(super) fn list(args: &str) -> impl Iterator<Item = &str> {
 #[derive(Clone, Default)]
 pub(super) struct Parameters {
     pub names: Vec<String>,
-    pub inputs: Vec<String>,
 }
 
 impl Parameters {
@@ -37,10 +36,7 @@ impl Parameters {
             .into_iter()
             .map(|(i, _)| format!("{}.{}", s.pkg, s.f.text(i)))
             .collect();
-        Self {
-            names,
-            inputs: Vec::new(),
-        }
+        Self { names }
     }
     pub fn bind(&self, arguments: &str) -> Bindings {
         let values = list(arguments)

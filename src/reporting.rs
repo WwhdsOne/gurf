@@ -212,7 +212,9 @@ impl Reporting {
                 .revive_levels
                 .get(revive_rule(&issue.code))
                 .unwrap_or(&self.revive),
-            "" | "@linter" if issue.linter == "gosec" => crate::gosec::severity(&issue.code),
+            "" | "@linter" if issue.linter == "gosec" => {
+                crate::gosec::severity(&issue.code, &issue.message)
+            }
             "@linter" => "",
             level => level,
         }

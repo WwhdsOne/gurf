@@ -1,5 +1,6 @@
 //! Exhaustiveness for Go value switches and map literals. Constants are
 //! indexed by their declaring scope and compared by value, not spelling.
+mod constants;
 mod generic;
 
 use crate::{
@@ -144,161 +145,69 @@ impl Enums {
         self.constants.insert(name.into(), (ty.into(), val));
     }
 
-    // Type declarations and constants may appear in either order and in
-    // separate files. Only inspect declarations directly in this block.
-    fn index(&mut self, s: &Source<'_>, start: usize, end: usize, types: bool) {
+    // Defer constants until every file in the scope has contributed its
+    // type declarations, aliases and initializers.
+    fn index<'a>(
+        &mut self,
+        s: &Source<'a>,
+        start: usize,
+        end: usize,
+        declarations: &mut constants::Declarations<'a>,
+    ) {
         let f = s.f;
         let mut i = start;
         while i < end {
-            if f.text(i) == if types { "type" } else { "const" } && !directives(f, i).ignore {
-                let mut previous = None;
-                for (ordinal, at) in specs(f, i + 1).into_iter().enumerate() {
-                    if at >= end || !ident(f.text(at)) {
+            if f.text(i) == "const" {
+                declarations.collect(f, i, end);
+            } else if f.text(i) == "type" && !directives(f, i).ignore {
+                for at in specs(f, i + 1) {
+                    if at >= end || !ident(f.text(at)) || directives(f, at).ignore {
                         continue;
                     }
-                    let ignored = directives(f, at).ignore;
-                    if types {
-                        if !ignored {
-                            self.generic.declaration(s, at);
-                        }
-                        let name = f.text(at);
-                        let alias = f.text(at + 1) == "=";
-                        let base = at + 1 + usize::from(alias);
-                        if f.text(base) == "map" && f.text(base + 1) == "[" {
-                            let ty = s.ty(base + 2).0;
-                            self.maps.insert(name.into(), ty);
-                        } else if !ignored && alias && f.text(base) != "interface" {
-                            let target = if f.text(base + 1) == "." {
-                                s.ty(base).0
-                            } else {
-                                f.text(base).into()
-                            };
-                            self.aliases.insert(name.into(), target);
-                        } else if !ignored
-                            && ident(f.text(base))
-                            && !matches!(
-                                f.text(base),
-                                "bool"
-                                    | "complex64"
-                                    | "complex128"
-                                    | "struct"
-                                    | "interface"
-                                    | "func"
-                                    | "chan"
-                            )
-                        {
-                            self.types.insert(name.into());
-                        }
+                    self.generic.declaration(s, at);
+                    let name = f.text(at);
+                    let head = if f.text(at + 1) == "[" {
+                        f.pair(at + 1).unwrap() + 1
                     } else {
-                        let mut last = at;
-                        while f.text(last + 1) == "," && last + 2 < end {
-                            last += 2;
-                        }
-                        let stop = end_of(f, last);
-                        if last + 1 < stop || f.text(stop) == "=" {
-                            previous = (f.text(stop) == "=").then_some((last + 1, stop));
-                        }
-                        let Some((ty, eq)) = previous else { continue };
-                        if ignored {
-                            continue;
-                        }
-                        let mut expr = eq + 1;
-                        for n in (at..=last).step_by(2) {
-                            if expr >= end {
-                                break;
-                            }
-                            let tail = end_of(f, expr);
-                            let explicit = if ty < eq { f.text(ty) } else { "" };
-                            let (inferred, value) = self.constant(f, expr, tail, ordinal);
-                            let name = if explicit.is_empty() {
-                                inferred
-                            } else {
-                                self.canonical(explicit).to_owned()
-                            };
-                            self.add(f.text(n), &name, value);
-                            expr = tail + 1;
-                        }
+                        at + 1
+                    };
+                    let alias = f.text(head) == "=";
+                    let base = head + usize::from(alias);
+                    // A parameterized declaration has its own template.
+                    // Only an alias can denote an existing named enum.
+                    if head != at + 1
+                        && (!alias
+                            || !ident(f.text(base))
+                            || matches!(f.text(base), "map" | "struct" | "interface" | "func"))
+                    {
+                        continue;
+                    }
+                    if f.text(base) == "map" && f.text(base + 1) == "[" {
+                        self.maps.insert(name.into(), s.ty(base + 2).0);
+                    } else if alias && f.text(base) != "interface" {
+                        let target = if f.text(base + 1) == "." {
+                            s.ty(base).0
+                        } else {
+                            f.text(base).into()
+                        };
+                        self.aliases.insert(name.into(), target);
+                    } else if ident(f.text(base))
+                        && !matches!(
+                            f.text(base),
+                            "bool"
+                                | "complex64"
+                                | "complex128"
+                                | "struct"
+                                | "interface"
+                                | "func"
+                                | "chan"
+                        )
+                    {
+                        self.types.insert(name.into());
                     }
                 }
             }
             i = f.pair(i).filter(|&p| p > i).unwrap_or(i) + 1;
-        }
-    }
-    fn constant(
-        &self,
-        f: &File<'_>,
-        mut a: usize,
-        mut b: usize,
-        ordinal: usize,
-    ) -> (String, String) {
-        let mut ty = String::new();
-        if f.text(a + 1) == "(" && f.pair(a + 1) == Some(b - 1) {
-            ty = self.canonical(f.text(a)).into();
-            a += 2;
-            b -= 1;
-        }
-        let mut value = String::new();
-        for i in a..b {
-            let word = f.text(i);
-            if word == "iota" {
-                value.push_str(&ordinal.to_string());
-            } else if let Some((named, raw)) = self.constants.get(word) {
-                if ty.is_empty() {
-                    ty.clone_from(named);
-                }
-                // Only aliases need textual substitution. Expanding every
-                // occurrence in an expression can grow exponentially.
-                value.push_str(if a + 1 == b { raw } else { word });
-            } else {
-                value.push_str(word);
-            }
-        }
-        if let Some(num) = self.numeric(f, a, b, ordinal) {
-            value = num.to_string();
-        } else if let Some(raw) = value.strip_prefix('`').and_then(|s| s.strip_suffix('`')) {
-            value = format!("{raw:?}");
-        }
-        (ty, value)
-    }
-
-    // Equal-valued constants in different enum declarations share a
-    // diagnostic. Normalize common integer and iota initializers, keeping
-    // unknown expressions symbolic rather than assuming a numeric value.
-    fn numeric(&self, f: &File<'_>, a: usize, b: usize, ordinal: usize) -> Option<i64> {
-        let atom = |i| {
-            let word = f.text(i);
-            if word == "iota" {
-                return i64::try_from(ordinal).ok();
-            }
-            if let Some(text) = word.strip_prefix('\'').and_then(|x| x.strip_suffix('\'')) {
-                let text = crate::tags::unescape(text)?;
-                let mut chars = text.chars();
-                let c = chars.next()?;
-                return chars.next().is_none().then_some(i64::from(c as u32));
-            }
-            crate::goconst::integer(self.constants.get(word).map_or(word, |(_, v)| v.as_str()))
-        };
-        match b.checked_sub(a)? {
-            1 => atom(a),
-            2 if f.text(a) == "-" => atom(a + 1)?.checked_neg(),
-            2 if f.text(a) == "+" => atom(a + 1),
-            3 => {
-                let (x, y) = (atom(a)?, atom(a + 2)?);
-                match f.text(a + 1) {
-                    "+" => x.checked_add(y),
-                    "-" => x.checked_sub(y),
-                    "*" => x.checked_mul(y),
-                    "/" => x.checked_div(y),
-                    "%" => x.checked_rem(y),
-                    "<<" => x.checked_mul(1i64.checked_shl(y.try_into().ok()?).filter(|&v| v > 0)?),
-                    ">>" => x.checked_shr(y.try_into().ok()?),
-                    "|" => Some(x | y),
-                    "&" => Some(x & y),
-                    "^" => Some(x ^ y),
-                    _ => None,
-                }
-            }
-            _ => None,
         }
     }
 
@@ -394,13 +303,13 @@ impl Enums {
             .filter(|f| f.text(0) == "package")
             .collect();
         let mut data = Self::new(parsed.first()?.text(1));
-        for types in [true, false] {
-            for f in &parsed {
-                if f.text(1) == data.package {
-                    data.index(&Source::new(f, path), 2, f.tokens.len(), types);
-                }
+        let mut declarations = constants::Declarations::default();
+        for f in &parsed {
+            if f.text(1) == data.package {
+                data.index(&Source::new(f, path), 2, f.tokens.len(), &mut declarations);
             }
         }
+        declarations.resolve(&mut data);
         Some(data)
     }
 }
@@ -485,6 +394,11 @@ struct Lookup<'a> {
 impl Lookup<'_> {
     fn conversion(&mut self, s: &Source<'_>, a: usize, open: usize) -> bool {
         let f = s.f;
+        let open = if open > a && f.text(open - 1) == "]" {
+            f.pair(open - 1).unwrap()
+        } else {
+            open
+        };
         let (path, name) = if open == a + 1 {
             (s.pkg, f.text(a))
         } else if open == a + 3
@@ -675,11 +589,14 @@ fn switch(
     // A conversion or an enum constant can itself be the switch tag,
     // including on an empty switch with no cases to infer from.
     if ty.is_empty() {
-        let end = if f.text(body - 1) == ")" {
+        let mut end = if f.text(body - 1) == ")" {
             f.pair(body - 1)?
         } else {
             body
         };
+        if end > start && end < body && f.text(end - 1) == "]" {
+            end = f.pair(end - 1)?;
+        }
         if let Some((path, name)) = qualified(s, (start, end), |a, b| db.conversion(s, a, b)) {
             let data = db.get(s.pkg, path, name);
             let canonical = data.canonical(name);
@@ -815,9 +732,9 @@ fn scan(
                     && db.blocks.last().is_none_or(|(b, _)| *b != open) =>
             {
                 let mut data = Enums::new(f.text(1));
-                for types in [true, false] {
-                    data.index(s, open + 1, f.pair(open).unwrap(), types);
-                }
+                let mut declarations = constants::Declarations::default();
+                data.index(s, open + 1, f.pair(open).unwrap(), &mut declarations);
+                declarations.resolve(&mut data);
                 db.blocks.push((open, data));
             }
             "var" if !opens.is_empty() => {
@@ -900,17 +817,16 @@ pub fn check_package(files: &[(&Path, File<'_>)], out: &mut [Vec<Finding>], sett
             params: HashMap::new(),
             param_end: None,
         };
+        let mut declarations = constants::Declarations::default();
         let mut sources = Vec::new();
         for i in ids {
             let mut s = Source::new(&files[i].1, &name);
             p.resolve_imports(&mut s);
             p.local.index(&s);
-            db.data.index(&s, 2, s.f.tokens.len(), true);
+            db.data.index(&s, 2, s.f.tokens.len(), &mut declarations);
             sources.push((i, s));
         }
-        for (_, s) in &sources {
-            db.data.index(s, 2, s.f.tokens.len(), false);
-        }
+        declarations.resolve(&mut db.data);
         for (i, s) in sources {
             if cfg.maps || s.f.src.contains("switch") {
                 scan(&s, &mut p, &mut db, &cfg, &mut out[i]);
@@ -948,6 +864,70 @@ mod tests {
             rows[0].message,
             "missing cases in switch of type colors.Shade: colors.Red, colors.Green|colors.Lime"
         );
+    }
+
+    #[test]
+    fn forward_values_keep_declaration_order_across_files() {
+        let first=File::parse("package p\nconst (First = Next; More = Flag(1 << (shift+1)))\nfunc use(v Flag){switch v{}}").unwrap();
+        let second=File::parse("package p\ntype Flag uint64\nconst (shift=62; Next Flag=1<<shift; High Flag=0x8000_0000_0000_0000)").unwrap();
+        let files = [(Path::new("z.go"), second), (Path::new("a.go"), first)];
+        let mut out = [vec![], vec![]];
+        check_package(&files, &mut out, &Value::Null);
+        assert_eq!(
+            out[1][0].message,
+            "missing cases in switch of type p.Flag: p.First|p.Next, p.More|p.High"
+        );
+    }
+
+    #[test]
+    fn nested_iota_and_typed_complement() {
+        let rows = scan(
+            r#"
+type Rights uint8
+const (
+    R Rights = 1 << (2*iota + 1)
+    W
+    X
+    Y
+    All = ^Rights(0)
+    Combined = R | W |
+        X | Y
+    Other = All &^ Combined
+)
+const ( Two Rights = 2; Eight Rights = 8; Alt Rights = 85; Every Rights = 255 )
+func show(r Rights){switch r{case R,W,X,Y,Combined,Alt,Every:}}"#,
+            Value::Null,
+        );
+        assert!(rows.is_empty(), "{rows:?}");
+    }
+
+    #[test]
+    fn text_and_rune_values_normalize_under_named_conversions() {
+        let rows = scan(
+            r#"
+type Word string
+const (A = Word("no" + "w"); B Word = "n\x6fw"; C Word = "later")
+type Symbol uint8
+const (Slash Symbol = '/'; Next = Symbol(uint8(Slash)+1); Zero Symbol = '0')
+func show(w Word, s Symbol){switch w {case C:};switch s{case Slash,Next:}}"#,
+            Value::Null,
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].message,
+            "missing cases in switch of type colors.Word: colors.A|colors.B"
+        );
+    }
+
+    #[test]
+    fn unsupported_or_cyclic_expressions_do_not_hide_other_members() {
+        let rows = scan(
+            "type Fault int;const (A Fault = B; B Fault = A; C Fault = 4; D Fault = 1<<2000; E Fault = 3/0);func show(f Fault){switch f{case A:}}",
+            Value::Null,
+        );
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].message.contains("colors.C"));
+        assert!(rows[0].message.contains("colors.B"));
     }
     #[test]
     fn default_and_ignore_comments_are_independent() {
@@ -1109,6 +1089,81 @@ func f[T Shade](v T){switch v{case T(identity(Red)): case T(Blue):}}
         assert_eq!(
             rows[0].message,
             "missing cases in switch of type colors.Shade: colors.Red, colors.Green|colors.Lime"
+        );
+    }
+
+    #[test]
+    fn instantiated_aliases_in_keys_cases_and_initializers() {
+        let rows = scan(
+            r#"
+type Pigment[V any] = Shade
+const Also = Pigment[int](Green)
+func f(s Pigment[int]){
+    switch s { case Pigment[int](Red), Blue, Also: }
+    _=map[Pigment[int]]int{Also:1}
+}"#,
+            json!({"check":["switch","map"]}),
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].message,
+            "missing keys in map of key type colors.Shade: colors.Red, colors.Blue"
+        );
+    }
+
+    #[test]
+    fn derived_constraint_interfaces_and_distinct_named_non_enums() {
+        let rows = scan(
+            r#"
+type Original interface{Shade}
+type Closed Original
+type Derived Shade
+func f[K Closed](v K){ switch v {case K(Red):} }
+func g[K Derived](v K){ switch v {case K(Red):} }"#,
+            Value::Null,
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].message,
+            "missing cases in switch of type colors.Shade: colors.Blue, colors.Green|colors.Lime"
+        );
+    }
+
+    #[test]
+    fn string_escapes_preserve_bytes_but_rune_conversions_encode_utf8() {
+        let rows = scan(
+            r#"type Kind string
+const (
+    Raw Kind = "\xff"
+    Oct Kind = "\377"
+    UTF Kind = "ÿ"
+    Joined Kind = "\xc3" + "\xbf"
+    UC Kind = "\u00ff"
+    Rune = Kind('\xff')
+)
+type Size int
+const (
+    One Size = 1
+    Two Size = 2
+    RawLength = Size(len("\xff"))
+    OctLength = Size(len("\377"))
+    UTFLength = Size(len("ÿ"))
+)
+func pick(k Kind, n Size) {
+    switch k {case Raw:}
+    switch n {case One:}
+    switch k {case Oct, Joined:}
+}"#,
+            Value::Null,
+        );
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows[0].message,
+            "missing cases in switch of type colors.Kind: colors.UTF|colors.Joined|colors.UC|colors.Rune"
+        );
+        assert_eq!(
+            rows[1].message,
+            "missing cases in switch of type colors.Size: colors.Two|colors.UTFLength"
         );
     }
 }

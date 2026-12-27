@@ -2,27 +2,31 @@
 use crate::{File, Finding};
 use serde_json::Value;
 
+mod flow;
 mod policy;
 
 pub const RULES: &[&str] = &[
-    "G102", "G103", "G104", "G106", "G108", "G111", "G112", "G114", "G116", "G203", "G301", "G302",
-    "G303", "G306", "G307", "G401", "G403", "G404", "G405", "G406", "G501", "G502", "G503", "G504",
-    "G505", "G506", "G507", "G601",
+    "G102", "G103", "G104", "G106", "G108", "G109", "G111", "G112", "G114", "G116", "G118", "G124",
+    "G203", "G301", "G302", "G303", "G306", "G307", "G401", "G403", "G404", "G405", "G406", "G501",
+    "G502", "G503", "G504", "G505", "G506", "G507", "G601",
 ];
 const MASKS: &[&str] = &["G301", "G302", "G306", "G307"];
 
-pub fn severity(code: &str) -> &'static str {
+pub fn severity(code: &str, message: &str) -> &'static str {
     match code {
         "G103" | "G104" => "low",
-        "G108" | "G116" | "G404" => "high",
+        "G108" | "G109" | "G116" | "G404" => "high",
+        "G118" if message != flow::CANCEL => "high",
         _ => "medium",
     }
 }
 
-fn confidence(code: &str) -> &'static str {
+fn confidence(code: &str, message: &str) -> &'static str {
     match code {
         "G112" | "G203" => "low",
-        "G111" | "G116" | "G404" | "G601" => "medium",
+        "G109" | "G111" | "G116" | "G404" | "G601" => "medium",
+        "G118" if message == flow::BACKGROUND => "medium",
+        "G118" if message == flow::LOOP => "low",
         _ => "high",
     }
 }
@@ -89,9 +93,12 @@ pub fn warnings(settings: &Value) -> Vec<String> {
 }
 
 pub fn enabled(settings: &Value, code: &str) -> bool {
+    enabled_for(settings, code, "")
+}
+fn enabled_for(settings: &Value, code: &str, message: &str) -> bool {
     let mut included = list(&settings["includes"]);
-    meets(severity(code), &settings["severity"])
-        && meets(confidence(code), &settings["confidence"])
+    meets(severity(code, message), &settings["severity"])
+        && meets(confidence(code, message), &settings["confidence"])
         && (included.clone().next().is_none() || included.any(|id| id == code))
         && !list(&settings["excludes"]).any(|id| id == code)
 }
@@ -230,6 +237,7 @@ pub fn check(f: &File<'_>, out: &mut Vec<Finding>, settings: &Value) {
         || includes.any(|id| !matches!(id, "G104" | "G601") && !MASKS.contains(&id))
     {
         policy::check(f, out, settings);
+        flow::check(f, out, settings);
     }
     permissions(f, out, settings);
 }
@@ -355,6 +363,58 @@ mod tests {
         let mut out = Vec::new();
         check(&file, &mut out, &settings);
         out.into_iter().map(|f| (f.line, f.code)).collect()
+    }
+
+    #[test]
+    fn context_filters_apply_per_diagnostic() {
+        let src = r#"package p
+import (c "context"; "time")
+func task(ctx c.Context) {
+    child, _ := c.WithCancel(ctx)
+    go work(c.TODO())
+    for { work(child); time.Sleep(time.Second) }
+}
+func other(cb func(c.Context)) { go cb(c.TODO()) }"#;
+        assert_eq!(codes(src, json!({"confidence":"high"})), [(4, "G118")]);
+        assert_eq!(
+            codes(src, json!({"severity":"high"})),
+            [(5, "G118"), (6, "G118")]
+        );
+        assert_eq!(
+            codes(src, json!({"severity":"high","confidence":"medium"})),
+            [(5, "G118")]
+        );
+        assert!(codes(src, json!({"excludes":["G118"]})).is_empty());
+    }
+
+    #[test]
+    fn narrowing_tracks_the_original_variable() {
+        let src = r#"package p
+import s "strconv"
+func read(text string) {
+    n, _ := s.Atoi(text)
+    n, _ = s.Atoi(text)
+    if n < 1 { n := 0; _ = int16(n) }
+    _ = int32(n)
+    _ = int16(n) // #nosec G109
+    _ = int8(n)
+}
+func unrelated(n int) { _ = int32(n) }"#;
+        assert_eq!(codes(src, json!({})), [(7, "G109")]);
+    }
+
+    #[test]
+    fn cookie_fields_are_local_to_one_value() {
+        let src = r#"package p
+import h "net/http"
+func sample() {
+    x := &h.Cookie{Name:"x", Secure:true, HttpOnly:true}
+    { x := new(h.Cookie); x.SameSite = h.SameSiteStrictMode }
+    x.SameSite = h.SameSiteLaxMode
+    _ = &h.Cookie{}
+    _ = &h.Cookie{Secure:true, HttpOnly:true}
+}"#;
+        assert_eq!(codes(src, json!({})), [(5, "G124"), (8, "G124")]);
     }
 
     #[test]

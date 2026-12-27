@@ -25,13 +25,13 @@
 
 </details>
 
-## 2.019 秒，22,914 条诊断逐条一致
+## 1.965 秒，22,914 条诊断逐条一致
 
-Gurf 与 [golangci-lint v2.14.0](https://github.com/golangci/golangci-lint/releases/tag/v2.14.0) 在 8 个 Go 模块上运行[同一份 31 项配置](testdata/combined.yml)。**Gurf 耗时中位数为 2.019 秒，golangci-lint 为 6.556 秒**。这组任务上 Gurf 的处理速度是原版的 **3.25 倍**。
+Gurf 与 [golangci-lint v2.14.0](https://github.com/golangci/golangci-lint/releases/tag/v2.14.0) 在 8 个 Go 模块上运行[同一份 31 项配置](testdata/combined.yml)。**Gurf 耗时中位数为 1.965 秒，golangci-lint 为 6.245 秒**。这组任务上 Gurf 的处理速度是原版的 **3.18 倍**。
 
 [计时的五轮](docs/combined-benchmark.csv)中，每轮 22,914 条诊断都匹配。我们逐条核对检查项、模块相对路径、行号、字节列号、消息和严重级别，重复项按出现次数计数。Gurf 在空 `PATH` 下运行，可读取本地依赖缓存。两边都把 `gosec` 限定为未处理错误规则 `G104`。
 
-[8 项类型相关检查](testdata/types.yml)单独运行时，两边的 3,970 条诊断全部一致。它们已计入上述总数。另用[跨包泛型调用](benchmarks/fixtures/crossgeneric/)和[泛型枚举](benchmarks/fixtures/genericenum/)两个独立模块对照了 26 条诊断。详见[复现步骤](benchmarks/README.md)和[逐模块结果](benchmarks/results.txt)。
+[8 项类型相关检查](testdata/types.yml)单独运行时，两边的 3,970 条诊断全部一致。它们已计入上述总数。另有 5 组独立样例共 57 条诊断逐条一致，涉及[泛型回调与方法值](benchmarks/fixtures/genericfunc/)、[跨包调用](benchmarks/fixtures/crossgeneric/)、[泛型枚举](benchmarks/fixtures/genericenum/)、[常量表达式](benchmarks/fixtures/enumexpr/)和[间接依赖的版本选择](benchmarks/fixtures/transitive/)。详见[复现步骤](benchmarks/README.md)和[逐模块结果](benchmarks/results.txt)。
 
 <details>
 <summary>复现 31 项检查的测速</summary>
@@ -82,8 +82,8 @@ Gurf 自动查找 `.golangci.yml`、`.golangci.yaml`、`.golangci.json` 或 `.go
 - `config verify` 使用[随程序内置的官方配置 Schema](schemas/) 离线校验文件，版本固定为 golangci-lint v2.14.0。未写版本号的旧配置按 v1 校验，并在内存中转换常用键。
 - `config audit` 列出实际启用的原生检查和无法应用的显式配置。存在迁移警告时返回 1。建议先保留原 CI 任务，在自己的项目上核对结果。
 - `run --strict-config` 遇到迁移警告会在扫描前返回 2。审计通过表示配置项已识别，具体规则仍可能给出与原版不同的诊断。
-- 跨包分析读取当前模块、`go.work` 成员、`replace` 指向的本地源码、`vendor` 和模块缓存。依赖包和主包使用相同的构建标签。用 `GOWORK=off` 关闭工作区，或用绝对路径指定工作区文件。Gurf 不会启动 Go 或下载依赖。未声明的间接依赖、深层递归类型及动态分派可能导致漏报。
-- 这版 Gurf 实现了 28 条 `gosec` 规则，主要检查导入、API 使用、权限和未处理错误。迁移时请保留原版安全检查。没有配置 `includes` 或选中尚未实现的规则时，`config audit` 会提示，`run --strict-config` 会停止。
+- 跨包分析读取当前模块、`go.work` 成员、`replace` 指向的本地源码、`vendor` 和模块缓存。依赖包和主包使用相同的构建标签。用 `GOWORK=off` 关闭工作区，或用绝对路径指定工作区文件。Gurf 不会启动 Go 或下载依赖。Gurf 会沿本地模块清单解析间接依赖。缓存缺失、深层递归类型及动态分派仍可能导致漏报。
+- Gurf 已支持 31 个 `gosec` 规则编号。[独立样例](benchmarks/fixtures/flowpolicy/)验证了整数窄化转换（G109）、上下文生命周期（G118）和 Cookie 初始化（G124）。这三项检查按局部变量追踪，间接调用或别名仍可能漏报。迁移时请保留原版安全检查。没有配置 `includes` 或选中尚未实现的规则时，`config audit` 会提示，`run --strict-config` 会停止。
 
 ```sh
 gurf linters

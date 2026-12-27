@@ -16,6 +16,8 @@ pub(super) enum Target {
 pub(super) struct Manifest {
     pub uses: Vec<PathBuf>,
     pub versions: HashMap<String, String>,
+    pub pruned: bool,
+    pub excludes: Vec<(String, String)>,
     replacements: HashMap<String, HashMap<String, Target>>,
 }
 
@@ -25,12 +27,17 @@ impl Manifest {
         rules.get(version).or_else(|| rules.get(""))
     }
 
-    pub fn extend(&mut self, path: &Path) -> Option<()> {
+    pub fn replaces(&self, name: &str) -> bool {
+        self.replacements.contains_key(name)
+    }
+
+    pub fn read(path: &Path, main: bool) -> Option<Self> {
         if !path.symlink_metadata().ok()?.is_file() {
             return None;
         }
         let base = path.parent()?;
         let src = fs::read_to_string(path).ok()?;
+        let mut manifest = Self::default();
         let mut block = String::new();
         for line in src.lines() {
             // Most lines are plain requirements, often hundreds per module.
@@ -58,14 +65,27 @@ impl Manifest {
                 args => (block.as_str(), args),
             };
             match (kind, args) {
-                ("use", [dir]) => self.uses.push(base.join(dir)),
-                ("require", [name, version]) => {
-                    // Workspace members may require different versions of one dependency.
-                    if self.versions.get(*name).is_none_or(|v| newer(version, v)) {
-                        self.versions.insert(name.to_string(), version.to_string());
-                    }
+                ("go", [version]) => {
+                    // The language version can include rc/beta and patch suffixes.
+                    let mut parts = version
+                        .trim_start_matches('v')
+                        .split(|c: char| !c.is_ascii_digit());
+                    let major = parts.next()?.parse::<u32>().ok()?;
+                    let minor = parts.next().unwrap_or("0").parse::<u32>().ok()?;
+                    manifest.pruned = (major, minor) >= (1, 17);
                 }
-                ("replace", [name, rest @ ..]) => {
+                ("use", [dir]) if main => manifest.uses.push(base.join(dir)),
+                ("require", [name, version]) => {
+                    manifest
+                        .versions
+                        .insert(name.to_string(), version.to_string());
+                }
+                ("exclude", [name, version]) if main => {
+                    manifest
+                        .excludes
+                        .push((name.to_string(), version.to_string()));
+                }
+                ("replace", [name, rest @ ..]) if main => {
                     let (version, to) = match rest {
                         ["=>", to @ ..] => ("", to),
                         [v, "=>", to @ ..] => (*v, to),
@@ -82,7 +102,8 @@ impl Manifest {
                         [module, v] => Target::Cache(module.to_string(), v.to_string()),
                         _ => return None,
                     };
-                    self.replacements
+                    manifest
+                        .replacements
                         .entry(name.to_string())
                         .or_default()
                         .insert(version.into(), target);
@@ -90,7 +111,7 @@ impl Manifest {
                 _ => {}
             }
         }
-        Some(())
+        Some(manifest)
     }
 }
 
@@ -131,7 +152,7 @@ fn words(mut line: &str) -> Option<Vec<Cow<'_, str>>> {
 
 // Compare canonical Go versions numerically, ignoring build metadata. Release
 // versions sort above pre-releases with the same major, minor and patch.
-fn newer(a: &str, b: &str) -> bool {
+pub(super) fn newer(a: &str, b: &str) -> bool {
     fn parts(v: &str) -> (&str, Option<&str>) {
         let v = v
             .trim_start_matches('v')

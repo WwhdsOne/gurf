@@ -492,6 +492,11 @@ fn main() -> io::Result<()> {
     fixture("apipolicy", 25)?;
     fixture_in("apipolicy", 3, "off", "filter.yml")?;
     fixture("legacyloop", 1)?;
+    fixture("genericfunc", 21)?;
+    fixture("enumexpr", 7)?;
+    fixture("transitive", 3)?;
+    fixture("flowpolicy", 24)?;
+    fixture_in("flowpolicy", 11, "off", "filter.yml")?;
     for (path, checks) in selected {
         compare_modules(path, checks, diff)?;
     }

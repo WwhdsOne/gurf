@@ -1,6 +1,6 @@
 //! Token-level type and selector parsing. Unknown expressions have no inferred type.
 use super::{File, HashMap};
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 pub(crate) type Scope = HashMap<String, Expr>;
 
 #[derive(Default, Clone)]
@@ -122,6 +122,21 @@ pub(crate) struct Func {
     pub results: Vec<String>,
 }
 
+const MAX_TYPE_BYTES: usize = 16_384;
+
+// Keep both lists bracketed so a callback returning a tuple occupies one
+// type argument, even inside a slice, a map or a higher-order callback.
+pub(super) fn callback(inputs: &[String], results: &[String]) -> String {
+    let mut size = "fn:[in[],out[]]".len();
+    for ty in inputs.iter().chain(results) {
+        size += ty.len() + 1;
+        if size > MAX_TYPE_BYTES {
+            return String::new();
+        }
+    }
+    format!("fn:[in[{}],out[{}]]", inputs.join(","), results.join(","))
+}
+
 impl<'a> Source<'a> {
     pub fn new(f: &'a File<'a>, pkg: &'a str) -> Self {
         let mut imports = HashMap::new();
@@ -180,6 +195,9 @@ impl<'a> Source<'a> {
     }
 
     fn type_at(&self, mut i: usize, depth: usize) -> (String, usize) {
+        if depth >= 16 {
+            return (String::new(), i);
+        }
         let f = self.f;
         let mut ty = String::new();
         loop {
@@ -192,7 +210,11 @@ impl<'a> Source<'a> {
                     ty.push_str("[]");
                     i += 1;
                 }
-                "map" if f.text(i + 1) == "[" => i += 1,
+                "map" if f.text(i + 1) == "[" => {
+                    let key = self.type_at(i + 2, depth + 1).0;
+                    let (value, end) = self.type_at(f.pair(i + 1).unwrap() + 1, depth + 1);
+                    return (format!("{ty}map[{key},{value}]"), end);
+                }
                 "[" => {
                     ty.push_str("[]");
                     i = f.pair(i).unwrap() + 1;
@@ -201,8 +223,15 @@ impl<'a> Source<'a> {
             }
         }
         let head = f.text(i);
-        if head == "func" {
-            return (ty, i);
+        if head == "func" && f.text(i + 1) == "(" {
+            let inputs = self
+                .fields_at(i + 1, depth + 1)
+                .into_iter()
+                .map(|(_, ty)| ty)
+                .collect::<Vec<_>>();
+            let (results, end) = self.results_at(f.pair(i + 1).unwrap() + 1, depth + 1);
+            ty.push_str(&callback(&inputs, &results));
+            return (ty, end);
         }
         if !ident(head)
             || matches!(
@@ -262,71 +291,62 @@ impl<'a> Source<'a> {
     // A single identifier is an unnamed parameter unless it belongs to a
     // grouped declaration like "a, b *T".
     pub fn fields(&self, open: usize) -> Vec<(&'a str, String)> {
+        self.fields_at(open, 0)
+    }
+
+    fn fields_at(&self, open: usize, depth: usize) -> Vec<(&'a str, String)> {
         let f = self.f;
         let mut result = Vec::new();
         let mut shared = String::new();
+        let mut expanded = 0;
         for (i, end) in spans(f, open, false).into_iter().rev() {
             let named = ident(f.text(i))
                 && i + 1 < end
                 && !matches!(f.text(i), "func" | "map" | "chan" | "interface" | "struct")
                 && f.text(i + 1) != "."
                 && !(f.text(i + 1) == "[" && f.pair(i + 1) == Some(end - 1));
-            if named {
-                shared = self.value_type(i + 1);
-                result.push((f.text(i), shared.clone()));
+            let (name, ty) = if named {
+                shared = self.type_at(i + 1, depth).0;
+                (f.text(i), Cow::Borrowed(shared.as_str()))
             } else if i + 1 == end && !shared.is_empty() {
-                result.push((f.text(i), shared.clone()));
+                (f.text(i), Cow::Borrowed(shared.as_str()))
             } else {
                 shared.clear();
-                result.push(("", self.ty(i).0));
+                ("", Cow::Owned(self.type_at(i, depth).0))
+            };
+            // Nested groups such as func(a,b,c func(x,y,z ...)) multiply
+            // when written out. Preserve nonempty arity but stop expanding.
+            expanded += ty.len() + 1;
+            if expanded > MAX_TYPE_BYTES {
+                return vec![("", String::new())];
             }
+            result.push((name, ty.into_owned()));
         }
         result.reverse();
         result
     }
 
     pub fn value_type(&self, i: usize) -> String {
-        let (ty, next) = self.ty(i);
-        if self.f.text(next) == "func" && self.f.text(next + 1) == "(" {
-            let (results, _) = self.results(self.f.pair(next + 1).unwrap() + 1);
-            return format!("{ty}fn:{}", results.join(","));
-        }
-        ty
+        self.ty(i).0
     }
 
     pub fn results(&self, i: usize) -> (Vec<String>, usize) {
+        self.results_at(i, 0)
+    }
+
+    fn results_at(&self, i: usize, depth: usize) -> (Vec<String>, usize) {
         let f = self.f;
         if f.text(i) == "(" {
-            // Result tuples can themselves contain func types. Parse their
-            // names and ordinary types only, without recursing into callbacks.
-            let mut types = Vec::new();
-            let mut shared = String::new();
-            for (j, end) in spans(f, i, false).into_iter().rev() {
-                if j + 1 < end {
-                    let named = ident(f.text(j))
-                        && !matches!(f.text(j), "chan" | "func" | "map" | "interface" | "struct")
-                        && f.text(j + 1) != "."
-                        && !(f.text(j + 1) == "[" && f.pair(j + 1) == Some(end - 1));
-                    shared = if named {
-                        self.ty(j + 1).0
-                    } else {
-                        String::new()
-                    };
-                    types.push(if named { shared.clone() } else { self.ty(j).0 });
-                } else {
-                    types.push(if shared.is_empty() {
-                        self.ty(j).0
-                    } else {
-                        shared.clone()
-                    });
-                }
-            }
-            types.reverse();
+            let types = self
+                .fields_at(i, depth)
+                .into_iter()
+                .map(|(_, ty)| ty)
+                .collect();
             (types, f.pair(i).unwrap() + 1)
         } else if matches!(f.text(i), "" | "{" | ";" | "}") || newline(f, i) {
             (Vec::new(), i)
         } else {
-            let (ty, end) = self.ty(i);
+            let (ty, end) = self.type_at(i, depth);
             (vec![ty], end)
         }
     }
@@ -409,9 +429,6 @@ impl<'a> Source<'a> {
             return Expr::default();
         }
         let first = f.text(i);
-        if first == "func" {
-            return Expr::ty(self.value_type(i));
-        }
         if matches!(first, "new" | "make") && f.text(i + 1) == "(" && f.pair(i + 1) == Some(end - 1)
         {
             let mut ty = self.ty(i + 2).0;
@@ -424,8 +441,8 @@ impl<'a> Source<'a> {
         let mut expr = if f.text(next) == "{" && next < end {
             i = f.pair(next).unwrap() + 1;
             Expr::ty(ty)
-        } else if first == "[" || first == "map" {
-            return Expr::ty(self.value_type(i));
+        } else if matches!(first, "[" | "map" | "func") {
+            return Expr::ty(ty);
         } else if let Some(e) = scopes.iter().rev().find_map(|s| s.get(first)) {
             i += 1;
             e.clone()
@@ -461,9 +478,17 @@ impl<'a> Source<'a> {
                 ""
             };
             let mut call = name.to_owned();
-            if f.text(i) == "[" && f.text(f.pair(i).unwrap() + 1) == "(" {
-                call.push_str(&self.type_args(i, 0));
-                i = f.pair(i).unwrap() + 1;
+            if f.text(i) == "[" && expr.steps.is_empty() && expr.base.starts_with('@') {
+                let next = f.pair(i).unwrap() + 1;
+                // F[T] may be passed as a value. A package variable a[i]
+                // has the same spelling, so defer that decision to lookup.
+                if next == end || f.text(next) == "(" {
+                    let args = self.type_args(i, 0);
+                    if args != "[]" && !args.is_empty() {
+                        call.push_str(&args);
+                        i = next;
+                    }
+                }
             }
             if i < end && f.text(i) == "(" {
                 if depth < 6
@@ -480,7 +505,7 @@ impl<'a> Source<'a> {
                 expr.steps.push(Step::Call(call, 0));
                 i = f.pair(i).unwrap() + 1;
             } else if !name.is_empty() {
-                expr.steps.push(Step::Field(name.into()));
+                expr.steps.push(Step::Field(call));
             } else {
                 return Expr::default();
             }

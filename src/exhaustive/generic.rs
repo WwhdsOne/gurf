@@ -184,7 +184,34 @@ impl Lookup<'_> {
         None
     }
 
+    // A new type based on a constraint interface retains the embedded
+    // terms. A new integer type does not inherit the base enum's constants.
+    fn interface_terms(&mut self, local: &str, mut name: String) -> Option<Vec<String>> {
+        for _ in 0..32 {
+            let (path, id) = name.rsplit_once('.')?;
+            let data = self.get(local, path, id);
+            if let Some(terms) = data.generic.constraints.get(id) {
+                return Some(terms.clone());
+            }
+            name = data
+                .generic
+                .bases
+                .get(id)
+                .or_else(|| {
+                    data.generic
+                        .templates
+                        .get(id)?
+                        .alias
+                        .as_ref()
+                        .map(|a| &a.name)
+                })?
+                .clone();
+        }
+        None
+    }
+
     pub(super) fn composing(&mut self, local: &str, ty: &str) -> Option<Vec<String>> {
+        let ty = ty.split_once('[').map_or(ty, |(name, _)| name);
         let generic = self.params.contains_key(ty);
         let mut pending = if let Some(params) = self.params.get(ty) {
             params.iter().rev().cloned().collect()
@@ -212,8 +239,7 @@ impl Lookup<'_> {
             } else if db.order.contains_key(id) {
                 names.push(item);
             } else if generic {
-                let nested = db.generic.constraints.get(id)?;
-                pending.extend(nested.iter().rev().cloned());
+                pending.extend(self.interface_terms(local, item)?.into_iter().rev());
             } else {
                 return None;
             }
