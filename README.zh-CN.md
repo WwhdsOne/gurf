@@ -25,13 +25,13 @@
 
 </details>
 
-## 1.871 秒，22,914 条诊断逐条一致
+## 2.019 秒，22,914 条诊断逐条一致
 
-Gurf 与 [golangci-lint v2.14.0](https://github.com/golangci/golangci-lint/releases/tag/v2.14.0) 在 8 个 Go 模块上运行[同一份 31 项配置](testdata/combined.yml)。**Gurf 耗时中位数为 1.871 秒，golangci-lint 为 6.191 秒**。这组任务上 Gurf 的处理速度是原版的 **3.31 倍**。
+Gurf 与 [golangci-lint v2.14.0](https://github.com/golangci/golangci-lint/releases/tag/v2.14.0) 在 8 个 Go 模块上运行[同一份 31 项配置](testdata/combined.yml)。**Gurf 耗时中位数为 2.019 秒，golangci-lint 为 6.556 秒**。这组任务上 Gurf 的处理速度是原版的 **3.25 倍**。
 
 [计时的五轮](docs/combined-benchmark.csv)中，每轮 22,914 条诊断都匹配。我们逐条核对检查项、模块相对路径、行号、字节列号、消息和严重级别，重复项按出现次数计数。Gurf 在空 `PATH` 下运行，可读取本地依赖缓存。两边都把 `gosec` 限定为未处理错误规则 `G104`。
 
-[单独启用新增的 8 项](benchmarks/fixtures/eight.yml)时，两边都报告 1,766 条诊断。检查项组合会影响 `nolintlint` 对注释的判定。它在 8 项配置下报告 3 条，31 项合跑时报告 486 条。[对照驱动](benchmarks/README.md)和[逐模块结果](benchmarks/results.txt)可供复核。
+[8 项类型相关检查](testdata/types.yml)单独运行时，两边的 3,970 条诊断全部一致。它们已计入上述总数。另用[跨包泛型调用](benchmarks/fixtures/crossgeneric/)和[泛型枚举](benchmarks/fixtures/genericenum/)两个独立模块对照了 26 条诊断。详见[复现步骤](benchmarks/README.md)和[逐模块结果](benchmarks/results.txt)。
 
 <details>
 <summary>复现 31 项检查的测速</summary>
@@ -43,7 +43,7 @@ GURF=$(command -v gurf)
 GOWORK=off GOPROXY=off GOTOOLCHAIN=local CGO_ENABLED=0 GOMAXPROCS=5 \
   golangci-lint run --modules-download-mode=readonly -c "$CFG" -j 5 \
     --max-issues-per-linter=0 --max-same-issues=0 --uniq-by-line=false --output.json.path=stdout ./...
-CGO_ENABLED=0 PATH="" "$GURF" run --strict-config -c "$CFG" -j 5 \
+GOWORK=off CGO_ENABLED=0 PATH="" "$GURF" run --strict-config -c "$CFG" -j 5 \
     --max-issues-per-linter=0 --max-same-issues=0 --uniq-by-line=false --output.json.path=stdout ./...
 ```
 
@@ -82,7 +82,8 @@ Gurf 自动查找 `.golangci.yml`、`.golangci.yaml`、`.golangci.json` 或 `.go
 - `config verify` 使用[随程序内置的官方配置 Schema](schemas/) 离线校验文件，版本固定为 golangci-lint v2.14.0。未写版本号的旧配置按 v1 校验，并在内存中转换常用键。
 - `config audit` 列出实际启用的原生检查和无法应用的显式配置。存在迁移警告时返回 1。建议先保留原 CI 任务，在自己的项目上核对结果。
 - `run --strict-config` 遇到迁移警告会在扫描前返回 2。审计通过表示配置项已识别，具体规则仍可能给出与原版不同的诊断。
-- 跨包分析按需读取当前模块、`vendor` 和本地 Go 模块缓存中的源文件。Gurf 不会下载依赖或启动 Go 工具。缓存缺失、复杂泛型和动态分派都可能导致漏报。
+- 跨包分析读取当前模块、`go.work` 成员、`replace` 指向的本地源码、`vendor` 和模块缓存。依赖包和主包使用相同的构建标签。用 `GOWORK=off` 关闭工作区，或用绝对路径指定工作区文件。Gurf 不会启动 Go 或下载依赖。未声明的间接依赖、深层递归类型及动态分派可能导致漏报。
+- 这版 Gurf 实现了 28 条 `gosec` 规则，主要检查导入、API 使用、权限和未处理错误。迁移时请保留原版安全检查。没有配置 `includes` 或选中尚未实现的规则时，`config audit` 会提示，`run --strict-config` 会停止。
 
 ```sh
 gurf linters

@@ -1,10 +1,38 @@
-//! Unchecked errors and permission masks. G104 shares call resolution with errcheck.
+//! Native source policy checks. G104 shares call resolution with errcheck.
 use crate::{File, Finding};
 use serde_json::Value;
 
-pub const RULES: &[&str] = &["G104", "G301", "G302", "G306", "G307"];
+mod policy;
+
+pub const RULES: &[&str] = &[
+    "G102", "G103", "G104", "G106", "G108", "G111", "G112", "G114", "G116", "G203", "G301", "G302",
+    "G303", "G306", "G307", "G401", "G403", "G404", "G405", "G406", "G501", "G502", "G503", "G504",
+    "G505", "G506", "G507", "G601",
+];
+const MASKS: &[&str] = &["G301", "G302", "G306", "G307"];
+
 pub fn severity(code: &str) -> &'static str {
-    if code == "G104" { "low" } else { "medium" }
+    match code {
+        "G103" | "G104" => "low",
+        "G108" | "G116" | "G404" => "high",
+        _ => "medium",
+    }
+}
+
+fn confidence(code: &str) -> &'static str {
+    match code {
+        "G112" | "G203" => "low",
+        "G111" | "G116" | "G404" | "G601" => "medium",
+        _ => "high",
+    }
+}
+
+fn meets(value: &str, minimum: &Value) -> bool {
+    match minimum.as_str() {
+        Some("high") => value == "high",
+        Some("medium") => value != "low",
+        _ => true,
+    }
 }
 fn list(s: &Value) -> impl Iterator<Item = &str> + Clone {
     s.as_array().into_iter().flatten().filter_map(Value::as_str)
@@ -46,7 +74,12 @@ pub fn warnings(settings: &Value) -> Vec<String> {
                         .is_some_and(|a| a.iter().all(Value::is_string))
                 })
             }),
-            id => RULES.contains(&id) && configured_mode(v).is_some(),
+            "G111" => v.as_object().is_some_and(|m| {
+                m.iter().all(|(k, v)| {
+                    k == "pattern" && v.as_str().is_some_and(|p| regex::Regex::new(p).is_ok())
+                })
+            }),
+            id => MASKS.contains(&id) && configured_mode(v).is_some(),
         };
         if !supported {
             out.push(format!("unsupported linters.settings.gosec.config.{k}"));
@@ -56,14 +89,9 @@ pub fn warnings(settings: &Value) -> Vec<String> {
 }
 
 pub fn enabled(settings: &Value, code: &str) -> bool {
-    // All five rules have high confidence upstream.
     let mut included = list(&settings["includes"]);
-    let severity_ok = match settings["severity"].as_str() {
-        Some("high") => false,
-        Some("medium") => severity(code) != "low",
-        _ => true,
-    };
-    severity_ok
+    meets(severity(code), &settings["severity"])
+        && meets(confidence(code), &settings["confidence"])
         && (included.clone().next().is_none() || included.any(|id| id == code))
         && !list(&settings["excludes"]).any(|id| id == code)
 }
@@ -83,41 +111,64 @@ fn rule<'a>(s: &'a Value, id: &str) -> &'a Value {
 }
 
 fn suppressed(f: &File<'_>, at: usize, code: &str, s: &Value) -> bool {
-    if option(s, "nosec") {
+    if f.nosec.is_empty() || option(s, "nosec") {
         return false;
     }
-    let pos = f.tokens[at].start;
-    let line = f.src[..pos].rfind('\n').map_or(0, |i| i + 1);
-    let end = pos + f.src[pos..].find('\n').unwrap_or(f.src.len() - pos);
-    let prev = f.src[..line]
-        .trim_end_matches(['\n', '\r'])
-        .lines()
-        .next_back()
-        .unwrap_or("");
-    let leading = if prev.trim_start().starts_with("//") {
-        prev
-    } else {
-        ""
-    };
-    let inline = &f.src[line..end];
-    for (text, base) in [(inline, Some(line)), (leading, None)] {
-        for (offset, _) in text.match_indices("#nosec") {
-            let prefix = &text[..offset];
-            if !prefix.contains("//") && !prefix.contains("/*") {
-                continue;
-            }
-            if let Some(start) = base {
-                let idx = f.tokens.partition_point(|t| t.start <= start + offset);
-                if idx > 0 && f.tokens[idx - 1].start + f.text(idx - 1).len() > start + offset {
-                    continue;
-                }
-            }
-            let mut ids = text[offset + 6..].split_whitespace().take_while(|id| {
-                id.len() == 4 && id.starts_with('G') && id[1..].bytes().all(|b| b.is_ascii_digit())
+    let line = f.tokens[at].line;
+    for comment in &f.nosec {
+        if comment.line > line {
+            break;
+        }
+        let text = comment.text;
+        let directive = text
+            .strip_prefix("//gosec:disable")
+            .filter(|tail| tail.is_empty() || tail.starts_with(' '))
+            .or_else(|| {
+                text[2..]
+                    .trim_end_matches("*/")
+                    .lines()
+                    .find_map(|l| l.trim_start().strip_prefix("#nosec"))
             });
-            if ids.clone().next().is_none() || ids.any(|id| id == code) {
-                return true;
+        let Some(tail) = directive else { continue };
+        let rules = tail.split("--").next().unwrap().trim();
+        if !rules.is_empty()
+            && rules != "block"
+            && !rules
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|s| s == code)
+        {
+            continue;
+        }
+        if comment.line == line {
+            return true;
+        }
+        let next = f.tokens.partition_point(|t| t.start < comment.start);
+        if next == f.tokens.len() || (next > 0 && f.tokens[next - 1].line == comment.line) {
+            continue;
+        }
+        let end = comment.line + text.matches('\n').count();
+        if f.tokens[next].line != end + 1 {
+            continue;
+        }
+        if f.tokens[next].line == line {
+            return true;
+        }
+        if f.text(next) == "func"
+            && let Some((_, params)) = crate::revive::signature(f, next)
+            && let Some(body) = crate::revive::function_body(f, f.pair(params).unwrap() + 1)
+            && at < f.pair(body).unwrap()
+        {
+            return true;
+        }
+        let mut i = next;
+        while i < at && f.tokens[i].line == end + 1 {
+            if let Some(close) = f.pair(i).filter(|&close| close > i) {
+                if at <= close {
+                    return true;
+                }
+                i = close;
             }
+            i += 1;
         }
     }
     false
@@ -173,8 +224,62 @@ fn configured_mode(v: &Value) -> Option<u32> {
         .or_else(|| u32::try_from(v.as_u64()?).ok())
 }
 
-pub fn permissions(f: &File<'_>, out: &mut Vec<Finding>, settings: &Value) {
-    if !RULES[1..].iter().any(|id| enabled(settings, id)) {
+pub fn check(f: &File<'_>, out: &mut Vec<Finding>, settings: &Value) {
+    let mut includes = list(&settings["includes"]);
+    if includes.clone().next().is_none()
+        || includes.any(|id| !matches!(id, "G104" | "G601") && !MASKS.contains(&id))
+    {
+        policy::check(f, out, settings);
+    }
+    permissions(f, out, settings);
+}
+
+// Go 1.22 introduced a separate iteration variable for each pass.
+pub fn legacy_range(f: &File<'_>, out: &mut Vec<Finding>, settings: &Value) {
+    for (i, token) in f.tokens.iter().enumerate() {
+        if token.text != "range"
+            || i < 3
+            || !matches!(f.text(i - 1), ":=" | "=")
+            || f.text(i - 3) != ","
+            || f.text(i - 2) == "_"
+        {
+            continue;
+        }
+        let name = f.text(i - 2);
+        let Some(open) = crate::ineffassign::control_body(f, i + 1, f.tokens.len()) else {
+            continue;
+        };
+        let end = f.pair(open).unwrap();
+        let mut j = open + 1;
+        // Walk until the loop variable is shadowed. A nested declaration
+        // hides it only to the end of the enclosing block.
+        let mut blocks = vec![end];
+        while j < end {
+            if f.text(j) == "{" {
+                blocks.push(f.pair(j).unwrap());
+            } else if f.text(j) == "}" {
+                blocks.pop();
+            } else if f.text(j) == name && (f.text(j + 1) == ":=" || f.text(j - 1) == "var") {
+                j = blocks.last().copied().unwrap_or(end);
+                if j == end {
+                    break;
+                }
+                continue;
+            } else if f.text(j) == "&"
+                && f.text(j + 1) == name
+                && !matches!(f.text(j + 2), "[" | "(")
+                && matches!(f.text(j - 1), "(" | "=" | ":=" | "," | "{" | ":" | "<-")
+                && !suppressed(f, j, "G601", settings)
+            {
+                out.push(f.finding(j, "G601", "Implicit memory aliasing in for loop."));
+            }
+            j += 1;
+        }
+    }
+}
+
+fn permissions(f: &File<'_>, out: &mut Vec<Finding>, settings: &Value) {
+    if !MASKS.iter().any(|id| enabled(settings, id)) {
         return;
     }
     let os = f.import("os", "os");
@@ -245,6 +350,80 @@ pub fn permissions(f: &File<'_>, out: &mut Vec<Finding>, settings: &Value) {
 mod tests {
     use super::*;
     use serde_json::json;
+    fn codes(src: &str, settings: Value) -> Vec<(usize, &'static str)> {
+        let file = File::parse(src).unwrap();
+        let mut out = Vec::new();
+        check(&file, &mut out, &settings);
+        out.into_iter().map(|f| (f.line, f.code)).collect()
+    }
+
+    #[test]
+    fn distinguishes_severity_from_confidence() {
+        let src = "package p\nimport (\"net/http\"; alias \"math/rand/v2\"; _ \"net/http/pprof\")\nfunc run(){\n _=http.Server{}\n _=alias.Int()\n}";
+        let mut cfg = json!({"includes":["G108","G112","G404"]});
+        assert_eq!(
+            codes(src, cfg.clone()),
+            [(2, "G108"), (4, "G112"), (5, "G404")]
+        );
+        cfg["severity"] = json!("high");
+        assert_eq!(codes(src, cfg.clone()), [(2, "G108"), (5, "G404")]);
+        cfg["confidence"] = json!("high");
+        assert_eq!(codes(src, cfg), [(2, "G108")]);
+    }
+
+    #[test]
+    fn directional_controls_report_once_per_file_at_package() {
+        let src = "// comment\npackage p\n// \u{200e}\u{202a}\u{202c}\n";
+        assert_eq!(codes(src, json!({})), [(2, "G116")]);
+        assert!(codes(src, json!({"confidence":"high"})).is_empty());
+        assert!(codes("package p\n// 中文 \u{03c0}", json!({})).is_empty());
+    }
+
+    #[test]
+    fn directives_apply_to_comments_and_scopes_only() {
+        let src = r#"package p
+import d "crypto/md5"
+func f() {
+ _=d.New() // #nosec G401
+ _=d.New() // note #nosec G401
+ _=d.New() // #nosec G102,G106 -- G401
+ _=d.New() //gosec:disable G401
+ _=d.New() /* #nosec G401 */
+ // #nosec G401
+
+ _=d.New()
+ _=d.Sum([]byte("// #nosec G401"))
+}
+// #nosec G401
+func g() {
+ _=d.New()
+}"#;
+        let mut cfg = json!({"includes":["G401"]});
+        assert_eq!(
+            codes(src, cfg.clone()),
+            [(5, "G401"), (6, "G401"), (11, "G401"), (12, "G401")]
+        );
+        cfg["config"] = json!({"global":{"nosec":true}});
+        assert_eq!(codes(src, cfg).len(), 8);
+    }
+
+    #[test]
+    fn invalid_configurations_are_audited() {
+        assert!(
+            !warnings(&json!({"includes":["G111"],"config":{"G111":{"pattern":"("}}})).is_empty()
+        );
+        assert!(!warnings(&json!({"includes":["G401"],"config":{"G401":"0755"}})).is_empty());
+        let cfg = json!({"includes":["G111"],"config":{"g111":{"pattern":"dir[.]Dir"}}});
+        assert!(warnings(&cfg).is_empty());
+        assert_eq!(
+            codes(
+                "package p\nimport dir \"net/http\"\nvar x=dir.Dir(\".\")",
+                cfg
+            ),
+            [(3, "G111")]
+        );
+    }
+
     #[test]
     fn permission_masks_compare_bits_and_respect_scoped_directives() {
         let f = File::parse(

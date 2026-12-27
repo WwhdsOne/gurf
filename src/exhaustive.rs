@@ -1,5 +1,7 @@
 //! Exhaustiveness for Go value switches and map literals. Constants are
 //! indexed by their declaring scope and compared by value, not spelling.
+mod generic;
+
 use crate::{
     File, Finding,
     errcheck::{
@@ -11,7 +13,6 @@ use regex::Regex;
 use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
-    fs,
     path::Path,
 };
 
@@ -110,6 +111,7 @@ fn directives(f: &File<'_>, at: usize) -> Directives {
 #[derive(Default)]
 struct Enums {
     package: String,
+    generic: generic::Types,
     types: HashSet<String>,
     aliases: HashMap<String, String>,
     maps: HashMap<String, String>,
@@ -156,14 +158,22 @@ impl Enums {
                     }
                     let ignored = directives(f, at).ignore;
                     if types {
+                        if !ignored {
+                            self.generic.declaration(s, at);
+                        }
                         let name = f.text(at);
                         let alias = f.text(at + 1) == "=";
                         let base = at + 1 + usize::from(alias);
                         if f.text(base) == "map" && f.text(base + 1) == "[" {
                             let ty = s.ty(base + 2).0;
                             self.maps.insert(name.into(), ty);
-                        } else if !ignored && alias {
-                            self.aliases.insert(name.into(), f.text(base).into());
+                        } else if !ignored && alias && f.text(base) != "interface" {
+                            let target = if f.text(base + 1) == "." {
+                                s.ty(base).0
+                            } else {
+                                f.text(base).into()
+                            };
+                            self.aliases.insert(name.into(), target);
                         } else if !ignored
                             && ident(f.text(base))
                             && !matches!(
@@ -243,12 +253,53 @@ impl Enums {
                 value.push_str(word);
             }
         }
-        if let Some(num) = crate::goconst::integer(&value) {
+        if let Some(num) = self.numeric(f, a, b, ordinal) {
             value = num.to_string();
         } else if let Some(raw) = value.strip_prefix('`').and_then(|s| s.strip_suffix('`')) {
             value = format!("{raw:?}");
         }
         (ty, value)
+    }
+
+    // Equal-valued constants in different enum declarations share a
+    // diagnostic. Normalize common integer and iota initializers, keeping
+    // unknown expressions symbolic rather than assuming a numeric value.
+    fn numeric(&self, f: &File<'_>, a: usize, b: usize, ordinal: usize) -> Option<i64> {
+        let atom = |i| {
+            let word = f.text(i);
+            if word == "iota" {
+                return i64::try_from(ordinal).ok();
+            }
+            if let Some(text) = word.strip_prefix('\'').and_then(|x| x.strip_suffix('\'')) {
+                let text = crate::tags::unescape(text)?;
+                let mut chars = text.chars();
+                let c = chars.next()?;
+                return chars.next().is_none().then_some(i64::from(c as u32));
+            }
+            crate::goconst::integer(self.constants.get(word).map_or(word, |(_, v)| v.as_str()))
+        };
+        match b.checked_sub(a)? {
+            1 => atom(a),
+            2 if f.text(a) == "-" => atom(a + 1)?.checked_neg(),
+            2 if f.text(a) == "+" => atom(a + 1),
+            3 => {
+                let (x, y) = (atom(a)?, atom(a + 2)?);
+                match f.text(a + 1) {
+                    "+" => x.checked_add(y),
+                    "-" => x.checked_sub(y),
+                    "*" => x.checked_mul(y),
+                    "/" => x.checked_div(y),
+                    "%" => x.checked_rem(y),
+                    "<<" => x.checked_mul(1i64.checked_shl(y.try_into().ok()?).filter(|&v| v > 0)?),
+                    ">>" => x.checked_shr(y.try_into().ok()?),
+                    "|" => Some(x | y),
+                    "&" => Some(x & y),
+                    "^" => Some(x ^ y),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
     }
 
     // Public enum constants from the Go standard library, in API order.
@@ -296,9 +347,32 @@ impl Enums {
         let mut data = Self::new(path.rsplit('/').next().unwrap());
         for &(ty, names) in groups {
             data.types.insert(ty.into());
-            for group in names.split_whitespace() {
+            let basic = match (path, ty) {
+                ("reflect", "Kind") => "uint",
+                ("time", "Duration") => "int64",
+                ("math/big", "Accuracy") => "int8",
+                ("math/big", "RoundingMode") => "uint8",
+                _ => "int",
+            };
+            data.generic.bases.insert(ty.into(), basic.into());
+            for (index, group) in names.split_whitespace().enumerate() {
+                let n = index as i64;
+                let value = match ty {
+                    "Month" | "ChanDir" | "SelectDir" => n + 1,
+                    "Accuracy" => n - 1,
+                    "Level" => (n - 1) * 4,
+                    "Duration" => [
+                        1,
+                        1000,
+                        1_000_000,
+                        1_000_000_000,
+                        60_000_000_000,
+                        3_600_000_000_000,
+                    ][index],
+                    _ => n,
+                };
                 for name in group.split('|') {
-                    data.add(name, ty, group.into());
+                    data.add(name, ty, value.to_string());
                 }
             }
         }
@@ -310,24 +384,8 @@ impl Enums {
             return Some(data);
         }
         let root = crate::modules::package_dir(dir, path)?;
-        let mut files = Vec::new();
-        for entry in fs::read_dir(root).ok()?.flatten() {
-            let filename = entry.file_name();
-            let Some(name) = filename.to_str() else {
-                continue;
-            };
-            if !name.starts_with(['.', '_'])
-                && name.ends_with(".go")
-                && !name.ends_with("_test.go")
-                && entry.file_type().is_ok_and(|t| t.is_file())
-            {
-                files.push(entry.path());
-            }
-        }
-        files.sort();
-        let src: Vec<_> = files
-            .iter()
-            .filter_map(|p| fs::read_to_string(p).ok())
+        let src: Vec<_> = crate::go_build::dependency_sources(&root)
+            .ok()?
             .filter(|t| t.contains("const") || t.contains("type "))
             .collect();
         let parsed: Vec<_> = src
@@ -391,13 +449,17 @@ fn collect_cases(f: &File<'_>, body: usize, map: bool) -> (Vec<Span>, bool) {
     (cases, default)
 }
 
-fn qualified<'a>(s: &Source<'a>, (mut a, mut b): Span) -> Option<(&'a str, &'a str)> {
+fn qualified<'a>(
+    s: &Source<'a>,
+    (mut a, mut b): Span,
+    mut conversion: impl FnMut(usize, usize) -> bool,
+) -> Option<(&'a str, &'a str)> {
     let f = s.f;
     // Literal values do not discharge a named member. Parentheses and
     // conversions of a named constant do.
     while a < b && f.text(b - 1) == ")" {
         let open = f.pair(b - 1)?;
-        if open < a || open - a > 3 || !matches!(open - a, 0 | 1 | 3) {
+        if open < a || open > a && !conversion(a, open) {
             return None;
         }
         a = open + 1;
@@ -417,8 +479,45 @@ struct Lookup<'a> {
     data: Enums,
     imported: HashMap<String, Enums>,
     blocks: Vec<(usize, Enums)>,
+    params: HashMap<String, Vec<String>>,
+    param_end: Option<usize>,
 }
 impl Lookup<'_> {
+    fn conversion(&mut self, s: &Source<'_>, a: usize, open: usize) -> bool {
+        let f = s.f;
+        let (path, name) = if open == a + 1 {
+            (s.pkg, f.text(a))
+        } else if open == a + 3
+            && f.text(a + 1) == "."
+            && let Some(&path) = s.imports.get(f.text(a))
+        {
+            (path, f.text(a + 2))
+        } else {
+            return false;
+        };
+        if generic::basic(name).is_some() || self.params.contains_key(&format!("{path}.{name}")) {
+            return true;
+        }
+        let data = self.get(s.pkg, path, name);
+        data.types.contains(name) || data.aliases.contains_key(name)
+    }
+
+    // A conversion to a type parameter has the constraint of the target,
+    // not that of its argument. Calls and selectors use the shared index.
+    fn value(&self, s: &Source<'_>, a: usize, b: usize, scopes: &[Scope]) -> Expr {
+        if !self.params.is_empty()
+            && b > a + 2
+            && s.f.text(a + 1) == "("
+            && s.f.pair(a + 1) == Some(b - 1)
+        {
+            let ty = format!("{}.{}", s.pkg, s.f.text(a));
+            if self.params.contains_key(&ty) {
+                return Expr::ty(ty);
+            }
+        }
+        s.expr(a, b, scopes)
+    }
+
     fn get(&mut self, local: &str, path: &str, name: &str) -> &Enums {
         if path == local {
             return self
@@ -461,7 +560,7 @@ impl Lookup<'_> {
         let mut found = HashSet::new();
         let mut inferred = None;
         for span in site.cases {
-            let Some((path, name)) = qualified(s, span) else {
+            let Some((path, name)) = qualified(s, span, |a, b| self.conversion(s, a, b)) else {
                 continue;
             };
             let data = self.get(s.pkg, path, name);
@@ -478,15 +577,43 @@ impl Lookup<'_> {
             }
         }
         let ty = inferred.unwrap_or(site.ty);
-        let Some((path, ty)) = ty.rsplit_once('.') else {
+        let Some(types) = self.composing(s.pkg, &ty) else {
             return;
         };
-        let data = self.get(s.pkg, path, ty);
-        let ty = data.canonical(ty);
-        let Some(order) = data.order.get(ty) else {
-            return;
-        };
-        let label = format!("{}.{ty}", data.package);
+        let mut labels = Vec::new();
+        let mut positions = HashMap::new();
+        let mut missing = Vec::<String>::new();
+        for full in types {
+            let Some((path, ty)) = full.rsplit_once('.') else {
+                return;
+            };
+            let data = self.get(s.pkg, path, ty);
+            labels.push(format!("{}.{ty}", data.package));
+            if cfg.types.as_ref().is_some_and(|r| r.is_match(&full)) {
+                continue;
+            }
+            for name in &data.order[ty] {
+                let value = &data.constants[name].1;
+                if found.contains(value)
+                    || path != s.pkg && !name.starts_with(char::is_uppercase)
+                    || cfg
+                        .members
+                        .as_ref()
+                        .is_some_and(|r| r.is_match(&format!("{path}.{name}")))
+                {
+                    continue;
+                }
+                let pos = *positions.entry(value.clone()).or_insert_with(|| {
+                    missing.push(String::new());
+                    missing.len() - 1
+                });
+                if !missing[pos].is_empty() {
+                    missing[pos].push('|');
+                }
+                missing[pos].push_str(&format!("{}.{name}", data.package));
+            }
+        }
+        let label = labels.join("|");
         if !site.map
             && !site.default
             && d.require
@@ -498,35 +625,6 @@ impl Lookup<'_> {
                 format!("missing default case in switch of type {label}"),
             ));
             return;
-        }
-        if cfg
-            .types
-            .as_ref()
-            .is_some_and(|r| r.is_match(&format!("{path}.{ty}")))
-        {
-            return;
-        }
-        let mut positions = HashMap::new();
-        let mut missing = Vec::<String>::new();
-        for name in order {
-            let value = &data.constants[name].1;
-            if found.contains(value)
-                || path != s.pkg && !name.starts_with(char::is_uppercase)
-                || cfg
-                    .members
-                    .as_ref()
-                    .is_some_and(|r| r.is_match(&format!("{path}.{name}")))
-            {
-                continue;
-            }
-            let pos = *positions.entry(value).or_insert_with(|| {
-                missing.push(String::new());
-                missing.len() - 1
-            });
-            if !missing[pos].is_empty() {
-                missing[pos].push('|');
-            }
-            missing[pos].push_str(&format!("{}.{name}", data.package));
         }
         if !missing.is_empty() {
             let what = if site.map {
@@ -572,7 +670,8 @@ fn switch(
         return None;
     }
     let (cases, default) = collect_cases(f, body, false);
-    let mut ty = p.resolve(&s.expr(start, body, scopes)).ty;
+    let expr = db.value(s, start, body, scopes);
+    let mut ty = p.resolve(&expr).ty;
     // A conversion or an enum constant can itself be the switch tag,
     // including on an empty switch with no cases to infer from.
     if ty.is_empty() {
@@ -581,7 +680,7 @@ fn switch(
         } else {
             body
         };
-        if let Some((path, name)) = qualified(s, (start, end)) {
+        if let Some((path, name)) = qualified(s, (start, end), |a, b| db.conversion(s, a, b)) {
             let data = db.get(s.pkg, path, name);
             let canonical = data.canonical(name);
             if end < body && data.order.contains_key(canonical) {
@@ -617,13 +716,19 @@ fn switch(
     })
 }
 
-fn map_literal(s: &Source<'_>, at: usize, data: &Enums) -> Option<Site> {
+fn map_literal(s: &Source<'_>, at: usize, db: &mut Lookup<'_>) -> Option<Site> {
     let f = s.f;
     let (ty, mut body) = if f.text(at) == "map" && f.text(at + 1) == "[" {
         let close = f.pair(at + 1)?;
         (s.ty(at + 2).0, s.ty(close + 1).1)
-    } else if f.text(at + 1) == "{" {
-        (data.maps.get(f.text(at))?.clone(), at + 1)
+    } else if f.text(at + 1) == "{"
+        && let Some(key) = db.data.maps.get(f.text(at))
+    {
+        (key.clone(), at + 1)
+    } else if db.data.generic.has_template(f.text(at))
+        || (f.text(at + 1) == "." && f.text(at + 3) == "[")
+    {
+        db.map_key(s, at)?
     } else {
         return None;
     };
@@ -652,10 +757,21 @@ fn scan(
     out: &mut Vec<Finding>,
 ) {
     let f = s.f;
-    let mut scopes = vec![Scope::new()];
+    // Go infers generic arguments from typed constants as well as variables.
+    let mut constants = Scope::new();
+    for (ty, names) in &db.data.order {
+        for name in names {
+            constants.insert(name.clone(), Expr::ty(format!("{}.{ty}", s.pkg)));
+        }
+    }
+    let mut scopes = vec![constants];
     let mut opens = Vec::<usize>::new();
     let mut i = 2;
     while i < f.tokens.len() {
+        if db.param_end == Some(i) {
+            db.params.clear();
+            db.param_end = None;
+        }
         match f.text(i) {
             "func"
                 if let Some(fun) = s.function(i)
@@ -675,6 +791,7 @@ fn scan(
                         }
                     }
                 }
+                db.enter(s, &fun);
                 i = fun.body;
                 scopes.push(scope);
                 opens.push(i);
@@ -706,7 +823,7 @@ fn scan(
             "var" if !opens.is_empty() => {
                 for at in specs(f, i + 1) {
                     let expr = if f.text(at + 1) == "=" {
-                        s.expr(at + 2, end_of(f, at + 2), &scopes)
+                        db.value(s, at + 2, end_of(f, at + 2), &scopes)
                     } else {
                         Expr::ty(s.ty(at + 1).0)
                     };
@@ -727,7 +844,7 @@ fn scan(
                 }
                 let mut bindings = Scope::new();
                 for (slot, n) in (first..i).step_by(2).enumerate() {
-                    let mut expr = s.expr(start, end, &scopes);
+                    let mut expr = db.value(s, start, end, &scopes);
                     if range && slot == 1 {
                         expr.steps.push(Step::Index);
                     } else if !multi {
@@ -747,7 +864,7 @@ fn scan(
                 }
             }
             _ if cfg.maps => {
-                if let Some(site) = map_literal(s, i, &db.data) {
+                if let Some(site) = map_literal(s, i, db) {
                     db.report(s, site, cfg, out);
                 }
             }
@@ -780,6 +897,8 @@ pub fn check_package(files: &[(&Path, File<'_>)], out: &mut [Vec<Finding>], sett
             data: Enums::new(pkg),
             imported: HashMap::new(),
             blocks: Vec::new(),
+            params: HashMap::new(),
+            param_end: None,
         };
         let mut sources = Vec::new();
         for i in ids {
@@ -890,6 +1009,106 @@ mod tests {
         assert_eq!(
             rows[0].message,
             "missing keys in map of key type colors.Shade: colors.Red"
+        );
+    }
+
+    #[test]
+    fn nested_constraints_deduplicate_terms_and_share_values() {
+        let rows = scan(
+            r#"
+type Other byte
+const (First Other = 0; Last Other = 3)
+type Hue = Shade
+type Pair interface { ~uint8; Hue | Other }
+type Repeated interface { Pair | interface { Hue } }
+func choose[K, V Repeated](k K, v V) {
+    switch v { case V(Blue): }
+    _ = map[K]bool{K(Other(First)): true}
+}"#,
+            json!({"check":["switch","map"]}),
+        );
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows[0].message,
+            "missing cases in switch of type colors.Shade|colors.Other: colors.Red|colors.First, colors.Green|colors.Lime, colors.Last"
+        );
+        assert_eq!(
+            rows[1].message,
+            "missing keys in map of key type colors.Shade|colors.Other: colors.Blue, colors.Green|colors.Lime, colors.Last"
+        );
+    }
+
+    #[test]
+    fn generic_constraints_skip_open_named_or_mixed_enum_types() {
+        let rows = scan(
+            r#"
+type Tag string
+const A Tag="a"
+type Plain uint8
+func one[T ~uint8](v T) {switch v {case T(Red):}}
+func two[T Shade | Plain](v T) {switch v {case T(Blue):}}
+func three[T Shade | Tag](v T) {switch v {}}
+func four[T Shade | string](v T) {switch v {}}
+"#,
+            Value::Null,
+        );
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].message.contains("colors.Shade: colors.Red"));
+    }
+
+    #[test]
+    fn generic_results_receivers_and_aliases_are_substituted_at_the_use_site() {
+        let rows = scan(
+            r#"
+type Box[T Shade] struct{ Color T }
+type Table[T Shade] map[T]int
+type Codes[K Shade] = Table[K]
+func (b Box[E]) show(){ switch b.Color {case E(Blue):} }
+func pick[T Shade](v T) T {return v}
+func use(b Box[Shade], value Shade) {
+    switch b.Color {case Blue:}
+    switch pick[Shade](value) {case Blue:}
+    selected := pick(value)
+    switch selected {case Blue:}
+    _=Codes[Shade]{Blue: 2}
+}"#,
+            json!({"check":["switch","map"]}),
+        );
+        assert_eq!(rows.len(), 5);
+        assert!(rows.iter().all(|r| {
+            r.message
+                .ends_with("colors.Shade: colors.Red, colors.Green|colors.Lime")
+        }));
+    }
+
+    #[test]
+    fn equal_computed_values_across_unions_form_one_missing_group() {
+        let rows = scan(
+            r#"
+type Flag byte
+const ( Read Flag = 1 << iota; Write )
+func pick[T Flag | Shade](v T){switch v{case T(Write):}}
+"#,
+            Value::Null,
+        );
+        assert_eq!(
+            rows[0].message,
+            "missing cases in switch of type colors.Flag|colors.Shade: colors.Read|colors.Blue, colors.Red"
+        );
+    }
+
+    #[test]
+    fn a_function_result_is_not_a_constant_conversion() {
+        let rows = scan(
+            r#"
+func identity(v Shade) Shade { return v }
+func f[T Shade](v T){switch v{case T(identity(Red)): case T(Blue):}}
+"#,
+            Value::Null,
+        );
+        assert_eq!(
+            rows[0].message,
+            "missing cases in switch of type colors.Shade: colors.Red, colors.Green|colors.Lime"
         );
     }
 }

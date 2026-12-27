@@ -143,6 +143,7 @@ pub fn execute(cmd: &str, mut args: Vec<std::ffi::OsString>) -> ExitCode {
             .chunks(groups.len().div_ceil(workers).max(1))
             .map(|chunk| {
                 scope.spawn(move || {
+                    cfg.target.init_worker();
                     let mut results = vec![];
                     let mut errors = vec![];
                     let mut scanned = 0;
@@ -373,6 +374,16 @@ fn analyze<'a>(
         crate::staticcheck::check_package(&files, &mut findings, &settings["staticcheck"]);
     }
     let unchecked = enabled("gosec") && crate::gosec::enabled(&settings["gosec"], "G104");
+    if enabled("gosec")
+        && crate::gosec::enabled(&settings["gosec"], "G601")
+        && crate::go_build::module_minor(dir) < 22
+    {
+        for ((path, file), out) in files.iter().zip(&mut findings) {
+            if path.extension().is_some_and(|e| e == "go") {
+                crate::gosec::legacy_range(file, out, &settings["gosec"]);
+            }
+        }
+    }
     if enabled("errcheck") || unchecked {
         crate::errcheck::check_package(
             &files,
@@ -437,7 +448,7 @@ fn analyze<'a>(
                 crate::complexity::gocyclo(&file, &mut out, &settings["gocyclo"])
             }
             if enabled("gosec") {
-                crate::gosec::permissions(&file, &mut out, &settings["gosec"]);
+                crate::gosec::check(&file, &mut out, &settings["gosec"]);
             }
             if enabled("gocognit") {
                 crate::gocognit::check(&file, &mut out, &settings["gocognit"]);

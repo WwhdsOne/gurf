@@ -1,0 +1,15 @@
+version: "2"
+run:
+  build-tags: [audit]
+linters:
+  default: none
+  enable: [errcheck, exhaustive]
+issues:
+  max-same-issues: 0
+  max-issues-per-linter: 0
+  uniq-by-line: false
+output:
+  formats:
+    json:
+      path: stdout
+  show-stats: false

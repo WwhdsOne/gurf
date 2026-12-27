@@ -1,14 +1,78 @@
 //! Select files for "run" under the target Go build constraints.
-use std::{collections::HashSet, env};
+use std::{cell::OnceCell, collections::BTreeSet, env, fs, path::Path, sync::Arc};
+
+pub fn module_minor(dir: &std::path::Path) -> u32 {
+    std::path::absolute(dir)
+        .ok()
+        .and_then(|dir| {
+            let (root, _) = crate::composites::module_root(&dir)?;
+            let contents = std::fs::read_to_string(root.join("go.mod")).ok()?;
+            contents.lines().find_map(|line| {
+                let mut parts = line.split_whitespace();
+                if parts.next()? != "go" {
+                    return None;
+                }
+                parts
+                    .next()?
+                    .strip_prefix("1.")?
+                    .split('.')
+                    .next()?
+                    .parse()
+                    .ok()
+            })
+        })
+        .unwrap_or(u32::MAX)
+}
 
 const SYSTEMS: &str = "aix android darwin dragonfly freebsd hurd illumos ios js linux nacl netbsd openbsd plan9 solaris wasip1 windows zos";
 const ARCHES: &str = "386 amd64 amd64p32 arm armbe arm64 arm64be loong64 mips mipsle mips64 mips64le mips64p32 mips64p32le ppc ppc64 ppc64le riscv riscv64 s390 s390x sparc sparc64 wasm";
 
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Target {
-    tags: HashSet<String>,
+    tags: BTreeSet<String>,
+}
+
+// A scan worker processes exactly one build configuration. Dependency
+// indexes are shared between workers and must also be keyed by this target.
+thread_local! {
+    static IMPORT_TARGET: OnceCell<Arc<Target>> = const { OnceCell::new() };
+}
+
+pub fn import_target() -> Arc<Target> {
+    IMPORT_TARGET.with(|slot| {
+        slot.get_or_init(|| Arc::new(Target::new(&serde_json::Value::Null)))
+            .clone()
+    })
+}
+
+pub fn dependency_sources(dir: &Path) -> std::io::Result<impl Iterator<Item = String>> {
+    let target = import_target();
+    let mut files = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if name.ends_with(".go")
+            && !name.ends_with("_test.go")
+            && !name.starts_with(['.', '_'])
+            && target.filename(name)
+            && entry.file_type()?.is_file()
+        {
+            files.push(entry.path());
+        }
+    }
+    files.sort_unstable();
+    Ok(files.into_iter().filter_map(move |path| {
+        let text = fs::read_to_string(path).ok()?;
+        target.source(&text).ok()?.then_some(text)
+    }))
 }
 
 impl Target {
+    pub fn init_worker(&self) {
+        IMPORT_TARGET.with(|slot| assert!(slot.set(Arc::new(self.clone())).is_ok()));
+    }
+
     pub fn new(extra: &serde_json::Value) -> Self {
         let os = env::var("GOOS")
             .ok()
@@ -34,7 +98,7 @@ impl Target {
                 }
                 .into()
             });
-        let mut tags = HashSet::from([os.clone(), arch, "gc".to_owned()]);
+        let mut tags = BTreeSet::from([os.clone(), arch, "gc".to_owned()]);
         if matches!(
             os.as_str(),
             "aix"
@@ -202,7 +266,7 @@ mod tests {
     #[test]
     fn build_directives_respect_comment_boundaries() {
         let t = Target {
-            tags: HashSet::new(),
+            tags: BTreeSet::new(),
         };
         assert_eq!(t.source("/*\n//go:build never\n*/\npackage p"), Ok(true));
         assert_eq!(

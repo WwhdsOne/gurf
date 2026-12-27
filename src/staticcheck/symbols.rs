@@ -3,7 +3,6 @@ use super::{ident, imports, seq};
 use crate::{File, Finding};
 use std::{
     collections::{HashMap, HashSet},
-    fs,
     path::{Path, PathBuf},
     sync::{Arc, LazyLock, Mutex},
 };
@@ -104,19 +103,7 @@ pub(super) fn check(files: &[(&Path, File<'_>)], out: &mut [Vec<Finding>]) {
             packages.insert(path, index);
         }
     }
-    let go = crate::composites::module_root(&std::path::absolute(dir).unwrap_or_default())
-        .and_then(|(root, _)| fs::read_to_string(root.join("go.mod")).ok())
-        .and_then(|m| {
-            m.lines().find_map(|l| {
-                l.trim()
-                    .strip_prefix("go 1.")?
-                    .split('.')
-                    .next()?
-                    .parse::<u32>()
-                    .ok()
-            })
-        })
-        .unwrap_or(u32::MAX);
+    let go = crate::go_build::module_minor(dir);
     for ((path, f), out) in files.iter().zip(out) {
         if let Some(local) = locals.get(f.text(1))
             && path.extension().is_some_and(|e| e == "go")
@@ -418,29 +405,25 @@ fn results(f: &File<'_>, open: usize, pkg: &str, names: &Names<'_>) -> Vec<Type>
 // Package summaries are immutable for one invocation. Never traverse symlinks
 // or evaluate dependency code, including build scripts and generated tools.
 fn load(dir: &Path, pkg: &str) -> Option<Arc<Index>> {
-    static CACHE: LazyLock<Mutex<HashMap<PathBuf, Arc<Index>>>> = LazyLock::new(Default::default);
+    type CacheKey = (PathBuf, String, Arc<crate::go_build::Target>);
+    static CACHE: LazyLock<Mutex<HashMap<CacheKey, Arc<Index>>>> = LazyLock::new(Default::default);
     let path = crate::modules::package_dir(dir, pkg)?;
-    if let Some(it) = CACHE.lock().ok()?.get(&path).cloned() {
+    let key = (
+        path.clone(),
+        pkg.to_owned(),
+        crate::go_build::import_target(),
+    );
+    if let Some(it) = CACHE.lock().ok()?.get(&key).cloned() {
         return Some(it);
     }
     let mut index = Index::default();
-    for entry in fs::read_dir(&path).ok()?.flatten() {
-        if !entry.file_type().is_ok_and(|t| t.is_file()) {
-            continue;
-        }
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if !name.ends_with(".go") || name.ends_with("_test.go") || name.starts_with(['_', '.']) {
-            continue;
-        }
-        if let Ok(text) = fs::read_to_string(entry.path())
-            && let Ok(f) = File::parse(&text)
-        {
+    for text in crate::go_build::dependency_sources(&path).ok()? {
+        if let Ok(f) = File::parse(&text) {
             index.index(&f, pkg);
         }
     }
     let mut cache = CACHE.lock().ok()?;
-    Some(cache.entry(path).or_insert_with(|| Arc::new(index)).clone())
+    Some(cache.entry(key).or_insert_with(|| Arc::new(index)).clone())
 }
 
 struct Scope<'a> {
@@ -952,6 +935,7 @@ fn standard(pkg: &str, member: &str, go: u32) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     #[test]
     fn nil_context_resolves_cross_file_functions() {
         let decl = File::parse(

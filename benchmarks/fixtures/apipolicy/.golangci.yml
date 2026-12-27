@@ -1,0 +1,16 @@
+version: "2"
+linters:
+  default: none
+  enable: [gosec]
+  settings:
+    gosec:
+      includes: [G102, G103, G106, G108, G111, G112, G114, G116, G203, G303, G401, G403, G404, G405, G406, G501, G502, G503, G504, G505, G506, G507]
+issues:
+  max-same-issues: 0
+  max-issues-per-linter: 0
+  uniq-by-line: false
+output:
+  formats:
+    json:
+      path: stdout
+  show-stats: false

@@ -130,7 +130,13 @@ fn checked_issues(json: &serde_json::Value, success: bool) -> io::Result<&[serde
     Ok(issues)
 }
 
-fn diagnostics(native: bool, dir: &Path, config: &Path, strict: bool) -> io::Result<Run> {
+fn diagnostics(
+    native: bool,
+    dir: &Path,
+    config: &Path,
+    strict: bool,
+    work: &Path,
+) -> io::Result<Run> {
     let tool = if native { GURF } else { "golangci-lint" };
     let mut cmd = if native {
         let mut c = Command::new(Path::new(GURF).canonicalize()?);
@@ -139,7 +145,6 @@ fn diagnostics(native: bool, dir: &Path, config: &Path, strict: bool) -> io::Res
     } else {
         let mut c = Command::new(tool);
         c.env("GOPROXY", "off")
-            .env("GOWORK", "off")
             .env("GOTOOLCHAIN", "local")
             .env("GOMAXPROCS", "5")
             .args(["run", "--modules-download-mode=readonly"]);
@@ -149,6 +154,7 @@ fn diagnostics(native: bool, dir: &Path, config: &Path, strict: bool) -> io::Res
         cmd.arg("--output.json.path=stdout");
     }
     cmd.env("CGO_ENABLED", "0")
+        .env("GOWORK", work)
         .current_dir(dir)
         .arg("-c")
         .arg(config)
@@ -202,14 +208,28 @@ fn diagnostics(native: bool, dir: &Path, config: &Path, strict: bool) -> io::Res
 }
 
 fn fixture(name: &str, expected: usize) -> io::Result<()> {
+    fixture_in(name, expected, "off", ".golangci.yml")
+}
+
+fn fixture_in(name: &str, expected: usize, workspace: &str, config: &str) -> io::Result<()> {
     let dir = Path::new("fixtures").join(name).canonicalize()?;
-    let cfg = dir.join(".golangci.yml");
-    let reference = diagnostics(false, &dir, &cfg, true)?.rows;
-    let actual = diagnostics(true, &dir, &cfg, true)?.rows;
+    let work = if workspace == "off" {
+        PathBuf::from(workspace)
+    } else {
+        dir.join(workspace).canonicalize()?
+    };
+    let label = match (workspace, config) {
+        ("off", ".golangci.yml") => name.to_owned(),
+        ("off", _) => format!("{name} ({config})"),
+        _ => format!("{name} ({workspace})"),
+    };
+    let cfg = dir.join(config);
+    let reference = diagnostics(false, &dir, &cfg, true, &work)?.rows;
+    let actual = diagnostics(true, &dir, &cfg, true, &work)?.rows;
     assert_eq!(
         reference.values().sum::<usize>(),
         expected,
-        "{name} fixture size"
+        "{label} fixture size"
     );
     if name == "expanded" {
         assert!(
@@ -218,8 +238,8 @@ fn fixture(name: &str, expected: usize) -> io::Result<()> {
                 .all(|check| reference.keys().any(|key| key.0 == *check))
         );
     }
-    assert_eq!(reference, actual, "{name} fixture mismatch");
-    println!("fixtures/{name} {expected}/{expected} matched including severity and text");
+    assert_eq!(reference, actual, "{label} fixture mismatch");
+    println!("fixtures/{label} {expected}/{expected} matched including severity and text");
     Ok(())
 }
 
@@ -279,8 +299,8 @@ fn compare_modules(path: &str, checks: &[&str], diff: bool) -> io::Result<()> {
     for module in MODULES {
         let dir = repositories().join(module).canonicalize()?;
         fs::metadata(dir.join("go.mod"))?;
-        let reference = diagnostics(false, &dir, &config, false)?;
-        let native = diagnostics(true, &dir, &config, false)?;
+        let reference = diagnostics(false, &dir, &config, false, Path::new("off"))?;
+        let native = diagnostics(true, &dir, &config, false, Path::new("off"))?;
         if diff {
             for (sign, left, right) in [("-", &reference, &native), ("+", &native, &reference)] {
                 for (key, &count) in &left.rows {
@@ -367,7 +387,18 @@ fn main() -> io::Result<()> {
         "interfacebloat",
     ];
     let combined = [&extended[..], &eight].concat();
+    let types = [
+        "bodyclose",
+        "errcheck",
+        "errorlint",
+        "exhaustive",
+        "prealloc",
+        "unconvert",
+        "unparam",
+        "unused",
+    ];
     let suites = [
+        ("--types", "../testdata/types.yml", &types[..]),
         ("--expanded", "fixtures/expanded/.golangci.yml", &CHECKS[..]),
         ("--four", "fixtures/four.yml", &FOUR),
         ("--pair", "fixtures/standard-pair.yml", &PAIR),
@@ -388,7 +419,7 @@ fn main() -> io::Result<()> {
             diff = true;
         } else if arg.to_string_lossy().starts_with('-') || source.replace(arg).is_some() {
             return Err(io::Error::other(
-                "usage: config-parity [--expanded] [--four] [--pair] [--complexity] [--example] [--full] [--next] [--extended] [--eight] [--combined] [--diff] [golangci-lint-source]",
+                "usage: config-parity [--expanded] [--four] [--pair] [--complexity] [--example] [--full] [--next] [--extended] [--eight] [--combined] [--types] [--diff] [golangci-lint-source]",
             ));
         }
     }
@@ -452,6 +483,15 @@ fn main() -> io::Result<()> {
     fixture("errorlint", 5)?;
     fixture("exhaustive", 3)?;
     fixture("interfacebloat", 2)?;
+    fixture("genericenum", 11)?;
+    fixture("crossgeneric", 15)?;
+    fixture("modresolve", 3)?;
+    fixture_in("modresolve", 4, "dev.work", ".golangci.yml")?;
+    fixture("buildtags", 2)?;
+    fixture_in("buildtags", 2, "off", "default.yml")?;
+    fixture("apipolicy", 25)?;
+    fixture_in("apipolicy", 3, "off", "filter.yml")?;
+    fixture("legacyloop", 1)?;
     for (path, checks) in selected {
         compare_modules(path, checks, diff)?;
     }

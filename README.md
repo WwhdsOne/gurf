@@ -25,13 +25,13 @@ The formatters received identical temporary source trees. The sample includes `_
 
 </details>
 
-## 22,914 matching diagnostics in 1.871 s
+## 22,914 matching diagnostics in 2.019 s
 
-Gurf checked eight Go modules in **1.871 s** at the median. [golangci-lint v2.14.0](https://github.com/golangci/golangci-lint/releases/tag/v2.14.0) took **6.191 s** with [the same 31 checks](testdata/combined.yml). Gurf processed this workload at **3.31× the throughput**.
+Gurf checked eight Go modules in **2.019 s** at the median. [golangci-lint v2.14.0](https://github.com/golangci/golangci-lint/releases/tag/v2.14.0) took **6.556 s** with [the same 31 checks](testdata/combined.yml). Gurf processed this workload at **3.25× the throughput**.
 
 [All five timed runs](docs/combined-benchmark.csv) matched on linter, module-relative path, line, byte column, message and severity. We counted each occurrence, including duplicates. Gurf ran with an empty `PATH` and could read locally cached dependencies. Both tools restricted `gosec` to the unchecked-error rule `G104`.
 
-With only [the eight new checks](benchmarks/fixtures/eight.yml) enabled, both tools reported 1,766 issues. The active checks determine which directives count as unused. That changes the `nolintlint` count from 3 to 486 when all 31 checks run together. See the [comparison driver](benchmarks/README.md) and [results by module](benchmarks/results.txt).
+With [eight type-related checks](testdata/types.yml) enabled separately, all 3,970 diagnostics matched. They are already included in the total above. Two additional fixtures cover 26 diagnostics from [cross-package generic calls](benchmarks/fixtures/crossgeneric/) and [generic enums](benchmarks/fixtures/genericenum/). See the [comparison driver](benchmarks/README.md) and [module results](benchmarks/results.txt).
 
 <details>
 <summary>Reproduce the 31-check benchmark</summary>
@@ -43,7 +43,7 @@ GURF=$(command -v gurf)
 GOWORK=off GOPROXY=off GOTOOLCHAIN=local CGO_ENABLED=0 GOMAXPROCS=5 \
   golangci-lint run --modules-download-mode=readonly -c "$CFG" -j 5 \
     --max-issues-per-linter=0 --max-same-issues=0 --uniq-by-line=false --output.json.path=stdout ./...
-CGO_ENABLED=0 PATH="" "$GURF" run --strict-config -c "$CFG" -j 5 \
+GOWORK=off CGO_ENABLED=0 PATH="" "$GURF" run --strict-config -c "$CFG" -j 5 \
     --max-issues-per-linter=0 --max-same-issues=0 --uniq-by-line=false --output.json.path=stdout ./...
 ```
 
@@ -82,7 +82,8 @@ Gurf looks for `.golangci.yml`, `.golangci.yaml`, `.golangci.json` or `.golangci
 - `config verify` checks the file offline against the [schemas bundled from golangci-lint v2.14.0](schemas/). Versionless legacy files use the v1 schema and key translations in memory.
 - `config audit` lists the active native checks and reports explicit settings that cannot be applied. It exits 1 for migration warnings. Keep the original CI job until you have compared the results on your project.
 - `run --strict-config` stops with exit 2 on migration warnings. A clean audit confirms that Gurf recognized the options. Individual analyzers can still produce different findings.
-- Gurf resolves cross-package declarations from the module, `vendor` and the local Go module cache. It never downloads dependencies or launches Go tools. Missing source, complex generics and dynamic dispatch can lead to missed diagnostics.
+- Gurf resolves declarations using the module, `go.work` members, local `replace` targets, `vendor` and cached modules. Imports use the same build tags as the main package. Use `GOWORK=off` to disable workspace discovery or set it to an absolute work file path. Gurf never downloads dependencies or launches Go. Undeclared transitive dependencies, deep type recursion and dynamic dispatch can lead to missed findings.
+- Gurf implements 28 `gosec` rules, primarily import, API, permissions and unchecked-error checks. Keep the original security checks in CI. Omitting `includes` or selecting an unimplemented rule triggers a migration warning in `config audit` and stops `run --strict-config`.
 
 ```sh
 gurf linters

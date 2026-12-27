@@ -56,7 +56,7 @@ fn seq(f: &File<'_>, i: usize, parts: &[&str]) -> bool {
         .all(|(j, &part)| f.text(i + j) == part)
 }
 
-fn imports<'a>(f: &File<'a>) -> Vec<(usize, &'a str, &'a str)> {
+pub(crate) fn imports<'a>(f: &File<'a>) -> Vec<(usize, &'a str, &'a str)> {
     let mut items = vec![];
     let mut i = 2;
     while matches!(f.text(i), "import" | ";") {
@@ -151,7 +151,7 @@ pub fn check(file: &File<'_>, out: &mut Vec<Finding>) {
     }
 }
 
-fn shadowed(f: &File<'_>, at: usize) -> bool {
+pub(crate) fn shadowed(f: &File<'_>, at: usize) -> bool {
     (1..at)
         .rev()
         .take_while(|&j| f.text(j) != "func")

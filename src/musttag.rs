@@ -1,7 +1,6 @@
 use crate::{File, Finding};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 const JSON: &str = "encoding/json";
@@ -271,18 +270,7 @@ impl Module {
         configured: bool,
     ) -> Option<HashMap<String, Summary>> {
         let mut srcs = Vec::new();
-        for e in fs::read_dir(dir).ok()? {
-            let e = e.ok()?;
-            let filename = e.file_name();
-            let filename = filename.to_str()?;
-            if !filename.ends_with(".go")
-                || filename.ends_with("_test.go")
-                || filename.starts_with(['.', '_'])
-                || !e.file_type().ok()?.is_file()
-            {
-                continue;
-            }
-            let src = fs::read_to_string(e.path()).ok()?;
+        for src in crate::go_build::dependency_sources(dir).ok()? {
             if src.contains("struct")
                 || src.contains("Marshal")
                 || src.contains("Unmarshal")

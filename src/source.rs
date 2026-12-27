@@ -20,6 +20,7 @@ pub struct File<'a> {
     pub tokens: Vec<Token<'a>>,
     pub directives: Vec<DirectiveGroup<'a>>,
     pub nolints: Vec<Token<'a>>,
+    pub nosec: Vec<Token<'a>>,
     pairs: Vec<Option<usize>>,
 }
 
@@ -47,6 +48,7 @@ impl<'a> File<'a> {
         let mut pairs = Vec::new();
         let mut directives: Vec<DirectiveGroup<'a>> = Vec::new();
         let mut nolints = Vec::new();
+        let mut nosec = Vec::new();
         let mut group = None;
         let mut opens = Vec::new();
         let (mut line, mut prev) = (1, 0);
@@ -58,6 +60,13 @@ impl<'a> File<'a> {
             line += src[prev..m.start()].bytes().filter(|&b| b == b'\n').count();
             prev = m.start();
             if text.starts_with("//") || text.starts_with("/*") {
+                if text.contains("#nosec") || text.starts_with("//gosec:disable") {
+                    nosec.push(Token {
+                        text,
+                        start: m.start(),
+                        line,
+                    });
+                }
                 if let Some(body) = text
                     .strip_prefix("//")
                     .and_then(|s| s.trim_start().strip_prefix("nolint"))
@@ -134,6 +143,7 @@ impl<'a> File<'a> {
             pairs,
             directives,
             nolints,
+            nosec,
         })
     }
 

@@ -129,18 +129,7 @@ pub(crate) fn package_dir(root: &Path, rest: &str) -> Option<std::path::PathBuf>
 
 fn structs(dir: &Path, expected_package: Option<&str>) -> Option<HashSet<String>> {
     let mut names = HashSet::new();
-    for entry in fs::read_dir(dir).ok()? {
-        let entry = entry.ok()?;
-        let filename = entry.file_name();
-        let filename = filename.to_str()?;
-        if !filename.ends_with(".go")
-            || filename.ends_with("_test.go")
-            || filename.starts_with(['.', '_'])
-            || !entry.file_type().ok()?.is_file()
-        {
-            continue;
-        }
-        let src = fs::read_to_string(entry.path()).ok()?;
+    for src in crate::go_build::dependency_sources(dir).ok()? {
         if !src.contains("struct") {
             continue;
         }

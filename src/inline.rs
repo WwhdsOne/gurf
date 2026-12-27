@@ -63,16 +63,9 @@ impl Exports {
 
     fn load(dir: &Path) -> Self {
         let mut exports = Self::default();
-        if let Ok(items) = fs::read_dir(dir) {
-            for e in items.flatten() {
-                let name = e.file_name();
-                let name = name.to_string_lossy();
-                if name.ends_with(".go")
-                    && !name.ends_with("_test.go")
-                    && !name.starts_with(['_', '.'])
-                    && e.file_type().is_ok_and(|ty| ty.is_file())
-                    && let Ok(text) = fs::read_to_string(e.path())
-                    && text.contains("//go:fix inline")
+        if let Ok(items) = crate::go_build::dependency_sources(dir) {
+            for text in items {
+                if text.contains("//go:fix inline")
                     && let Ok(parsed) = File::parse(&text)
                 {
                     exports.collect(&parsed);

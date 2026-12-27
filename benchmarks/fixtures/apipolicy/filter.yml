@@ -1,0 +1,19 @@
+version: "2"
+linters:
+  default: none
+  enable: [gosec]
+  settings:
+    gosec:
+      includes: [G103, G108, G112, G203, G401, G404, G501]
+      confidence: high
+      severity: medium
+      excludes: [G501]
+issues:
+  max-same-issues: 0
+  max-issues-per-linter: 0
+  uniq-by-line: false
+output:
+  formats:
+    json:
+      path: stdout
+  show-stats: false
